@@ -34,6 +34,7 @@ export DiffKind
 
 type RcCount = int
 
+include ./private/immstrimpl
 include ./private/champimpl
 include ./private/triemapimpl
 include ./private/triesetimpl
@@ -41,5 +42,4 @@ include ./private/trievecimpl
 include ./private/boximpl
 include ./private/flexvecimpl
 include ./private/triemultimapimpl
-include ./private/immstrimpl
 include ./private/flexstrimpl

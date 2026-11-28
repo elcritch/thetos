@@ -26,6 +26,16 @@ proc fromJsonHook(value: var Label, node: JsonNode, opt: Joptions) =
   value = Label(s[6 .. ^1])
 
 suite "Persistent JsonValue":
+  test "plain string member reads allocate no temporary key":
+    let node = initJsonObject({"with\0nul": toJson(7)})
+    let before = allocCount()
+    check node.hasKey("with\0nul") and not node.hasKey("with")
+    check node["with\0nul"].getInt == 7
+    check node.get("with\0nul").get.getInt == 7 and node.get("absent").isNone
+    expect KeyError:
+      discard node["absent"]
+    check allocCount() == before
+
   test "reads JSON kinds, nested members and escaped text":
     let value =
       parseJsonValue("""{"items":[null,true,-2,1.5,"a\u0000🌍"],"text":""}""")

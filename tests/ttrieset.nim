@@ -1,9 +1,19 @@
-import std/[unittest, random, sequtils, algorithm]
+import std/[unittest, random, sequtils, algorithm, hashes]
 import std/sets
 when defined(thetosTestLocal):
   import thetos/local # the same tests, against the thread-local variants
 else:
   import thetos/trieset
+
+type TaggedItem = object
+  id: int
+  tag: string
+
+proc hash(x: TaggedItem): Hash =
+  Hash(x.id mod 3)
+
+proc `==`(a, b: TaggedItem): bool =
+  a.id == b.id
 
 suite "TrieSet":
   test "basic insert and erase keep versions":
@@ -30,6 +40,46 @@ suite "TrieSet":
     check b - a == toTrieSet([5])
     check toTrieSet([3]) <= a
     check not (a <= b)
+
+  test "union and intersection preserve representatives under hash collisions":
+    proc tagged(count: int, tag: string): TrieSet[TaggedItem] =
+      for i in 0 ..< count:
+        result.incl TaggedItem(id: i, tag: tag)
+
+    for (n, m) in [(16, 16), (12, 20), (17, 8), (0, 5), (5, 0)]:
+      let left = tagged(n, "left")
+      let right = tagged(m, "right")
+      let union = left + right
+      let common = left * right
+      check union.len == max(n, m) and common.len == min(n, m)
+      for x in union:
+        let fromLeft = x.id >= m or (x.id < n and n < m)
+        check x.tag == (if fromLeft: "left" else: "right")
+      for x in common:
+        check x.id < min(n, m)
+        check x.tag == (if n <= m: "left" else: "right")
+      check left.len == n and right.len == m
+
+  test "union and intersection of related snapshots match HashSet":
+    var a: TrieSet[int]
+    var model: HashSet[int]
+    for i in 0 ..< 200:
+      a.incl(i)
+      model.incl(i)
+    var b = a
+    var edited = model
+    for i in countup(0, 400, 3):
+      if i in model:
+        b.excl(i)
+        edited.excl(i)
+      else:
+        b.incl(i)
+        edited.incl(i)
+    let union = a + b
+    let common = a * b
+    check toHashSet(toSeq(union.items)) == model + edited
+    check toHashSet(toSeq(common.items)) == model * edited
+    check union.len == (model + edited).len and common.len == (model * edited).len
 
   test "random operations agree with HashSet":
     var r = initRand(42)

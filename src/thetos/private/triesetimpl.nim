@@ -113,26 +113,24 @@ proc `==`*[T](a, b: TrieSet[T]): bool =
   a.size == b.size and a <= b
 
 proc `+`*[T](a, b: TrieSet[T]): TrieSet[T] =
-  ## Union. Inserts the smaller set into the larger one.
+  ## Union, sharing one-sided and common branches. An equal element comes
+  ## from the smaller operand, or from `b` on a tie.
   if a.size >= b.size:
-    result = a
-    for x in b:
-      result.incl(x)
+    result.root =
+      mergeChamp(a.root, b.root, a.size, b.size, false, KeepRight(), result.size)
   else:
-    result = b
-    for x in a:
-      result.incl(x)
+    result.root =
+      mergeChamp(b.root, a.root, b.size, a.size, false, KeepRight(), result.size)
 
 proc `*`*[T](a, b: TrieSet[T]): TrieSet[T] =
-  ## Intersection.
-  let (small, large) =
-    if a.size <= b.size:
-      (a, b)
-    else:
-      (b, a)
-  for x in small:
-    if x in large:
-      result.incl(x)
+  ## Intersection, sharing common branches. Equal elements come from the
+  ## smaller operand, or from `a` on a tie.
+  if a.size <= b.size:
+    result.root =
+      mergeChamp(b.root, a.root, b.size, a.size, true, KeepRight(), result.size)
+  else:
+    result.root =
+      mergeChamp(a.root, b.root, a.size, b.size, true, KeepRight(), result.size)
 
 proc `-`*[T](a, b: TrieSet[T]): TrieSet[T] =
   ## Difference: elements of `a` not in `b`.

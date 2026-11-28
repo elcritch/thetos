@@ -113,13 +113,13 @@ proc immKey(key: string | ImmStr): ImmStr {.inline.} =
 
 proc hasKey*(value: JsonValue, key: string | ImmStr): bool =
   ## Whether the object contains `key`. Returns false for other kinds.
-  value.tag == JObject and value.members.hasKey(immKey(key))
+  value.tag == JObject and value.members.hasKey(key)
 
 proc `[]`*(value: JsonValue, key: string | ImmStr): lent JsonValue =
   ## Returns the object member at `key`. Raises `KeyError` for a missing
   ## member and `ValueError` for a value of a different kind.
   requireKind(value.tag, JObject)
-  value.members[immKey(key)]
+  value.members[key]
 
 proc `[]`*(value: JsonValue, index: Natural): lent JsonValue =
   ## Returns an array element. Raises `IndexDefect` for an out-of-range
@@ -130,7 +130,7 @@ proc `[]`*(value: JsonValue, index: Natural): lent JsonValue =
 proc get*(value: JsonValue, key: string | ImmStr): Option[JsonValue] =
   ## Returns an object member, or `none` if the value has no such member.
   if value.tag == JObject:
-    value.members.get(immKey(key))
+    value.members.get(key)
   else:
     none(JsonValue)
 

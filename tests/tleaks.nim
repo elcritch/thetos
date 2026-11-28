@@ -148,6 +148,33 @@ suite "leaks":
       m[1] = fallibleValue(3)
       check snapshot[1].value[] == 1
 
+  test "failed map merges release temporary branches and preserve both inputs":
+    checkNoLeaks:
+      var left, right: TrieMap[BadKey, FallibleCopy]
+      for i in 0 ..< 12:
+        left[BadKey(id: i)] = fallibleValue(i)
+        right[BadKey(id: i + 4)] = fallibleValue(100 + i)
+      proc reject(a, b: FallibleCopy): FallibleCopy =
+        if a.value[] == 7:
+          raise newException(ValueError, "merge conflict")
+        fallibleValue(a.value[] + b.value[])
+
+      let before = liveAllocations()
+      expect ValueError:
+        discard left.mergeWith(right, reject)
+      check liveAllocations() == before
+      for budget in 0 .. 2:
+        copiesBeforeFailure = budget
+        try:
+          expect ValueError:
+            discard left.merge(right)
+        finally:
+          copiesBeforeFailure = -1
+        check liveAllocations() == before
+      check left.len == 12 and right.len == 12
+      check left[BadKey(id: 7)].value[] == 7
+      check right[BadKey(id: 7)].value[] == 103
+
   test "throwing copies release partial map diff records":
     for budget in 0 .. 1:
       checkNoLeaks:
