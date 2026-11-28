@@ -2,7 +2,7 @@ import std/[unittest, tables, random, hashes, options, sequtils, algorithm]
 when defined(thetosTestLocal):
   import thetos/local # the same tests, against the thread-local variants
 else:
-  import thetos/triemap
+  import thetos/[immstr, triemap]
 
 type BadKey = object ## Key whose hash collides heavily, to exercise collision nodes.
   id: int
@@ -39,6 +39,20 @@ proc checkModel[K, V](m: TrieMap[K, V], model: Table[K, V]) =
     check m[k] == v
 
 suite "TrieMap":
+  test "plain strings probe ImmStr keys":
+    var fallback: int
+    var m: TrieMap[ImmStr, ptr int]
+    m[toImmStr("naïve\0key")] = addr fallback
+    m[toImmStr("")] = nil
+    check "naïve\0key" in m and m.hasKey("")
+    check m["naïve\0key"] == (addr fallback) and m[""] == nil
+    check m.get("naïve\0key").get == (addr fallback) and m.get("").isNone
+    check m.getOrDefault("", addr fallback) == nil
+    check "naïve" notin m and m.get("naïve").isNone
+    check m.getOrDefault("naïve", addr fallback) == addr fallback
+    expect KeyError:
+      discard m["naïve"]
+
   test "get represents a stored nil as none":
     var fallback: int
     let missing: ptr int = nil
@@ -266,6 +280,93 @@ proc expectedDiff[K, V](a, b: Table[K, V]): seq[(DiffKind, K, V, V)] =
 proc toModel[K, V](m: TrieMap[K, V]): Table[K, V] =
   for k, v in m:
     result[k] = v
+
+suite "TrieMap merge":
+  test "overlays and conflict resolvers agree with Table":
+    proc exercise[K](keys: openArray[K]) =
+      var left: TrieMap[K, int]
+      for i, k in keys:
+        if i mod 3 != 0:
+          left[k] = i
+      for related in [false, true]:
+        var right: TrieMap[K, int]
+        if related:
+          right = left
+        for i, k in keys:
+          if i mod 4 == 0:
+            right.del(k)
+          elif i mod 3 != 1:
+            right[k] = 2 * i + 1
+        let before = left.toModel
+        let overrides = right.toModel
+        var overlay = before
+        var combined = before
+        var overlaps = 0
+        for k, v in overrides:
+          overlay[k] = v
+          if k in before:
+            inc overlaps
+            combined[k] = before[k] - v
+          else:
+            combined[k] = v
+        var calls = 0
+        proc subtract(a, b: int): int =
+          inc calls
+          a - b
+
+        checkModel(left.merge(right), overlay)
+        checkModel(left.mergeWith(right, subtract), combined)
+        check calls == overlaps
+        checkModel(left, before)
+        checkModel(right, overrides)
+
+    let ids = toSeq(0 ..< 180)
+    exercise(ids)
+    exercise(ids.mapIt(BadKey(id: it)))
+
+  test "every shared key is resolved once even if the callback replaces both inputs":
+    var left: TrieMap[int, int]
+    var calls: array[128, int]
+    for i in 0 ..< calls.len:
+      left[i] = i
+    var right = left
+    proc combine(a, b: int): int =
+      reset(left)
+      reset(right)
+      inc calls[a]
+      a + b
+
+    let merged = left.mergeWith(right, combine)
+    check left.len == 0 and right.len == 0
+    check merged.len == calls.len
+    for i, n in calls:
+      check n == 1 and merged[i] == 2 * i
+
+  test "disjoint branches keep their original storage":
+    var left, right: TrieMap[BadKey, int]
+    for i in 0 ..< 12:
+      left[BadKey(id: 3 * i)] = i
+      right[BadKey(id: 3 * i + 1)] = -i
+    let merged = left.merge(right)
+    let a = BadKey(id: 3)
+    let b = BadKey(id: 4)
+    check merged.len == left.len + right.len
+    check unsafeAddr(merged[a]) == unsafeAddr(left[a])
+    check unsafeAddr(merged[b]) == unsafeAddr(right[b])
+    let empty = initTrieMap[BadKey, int]()
+    check merged.merge(empty) == merged and empty.merge(merged) == merged
+    check empty.merge(empty).len == 0
+
+  test "a right-biased merge skips branches shared by related snapshots":
+    var base: TrieMap[CountedKey, int]
+    for i in 0 ..< 4096:
+      base[CountedKey(id: i)] = i
+    let changed = base.put(CountedKey(id: 20), -1).erase(CountedKey(id: 21))
+    keyCompares = 0
+    let merged = base.merge(changed)
+    check keyCompares < 100
+    check merged.len == base.len
+    check merged[CountedKey(id: 20)] == -1 and merged[CountedKey(id: 21)] == 21
 
 suite "TrieMap diff":
   test "added, removed and changed":

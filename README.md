@@ -133,7 +133,23 @@ assert "changed 2: two -> deux" in changes
 
 API: `initTrieMap`, `toTrieMap`, `len`, `contains`/`in`, `hasKey`, `[]`,
 `getOrDefault`, `get`, `[]=`, `del`, `put`, `erase`, `update`, `updateIt`,
-`pairs`, `keys`, `values`, `diff`, `==`, `hash`, `$`.
+`merge`, `mergeWith`, `pairs`, `keys`, `values`, `diff`, `==`, `hash`, `$`.
+
+`merge` takes the right-hand value for each key present on both sides.
+`mergeWith` calls a function once per common key, passing its left and
+right values in that order. This also applies when merging a map with
+itself. Both operations can share whole branches that occur on one side.
+
+```nim
+let defaults = toTrieMap({"width": 80, "height": 24})
+let overrides = toTrieMap({"width": 120})
+assert defaults.merge(overrides)["width"] == 120
+
+let morning = toTrieMap({"read": 3, "write": 1})
+let evening = toTrieMap({"read": 5, "sync": 2})
+let totals = morning.mergeWith(evening, proc(a, b: int): int = a + b)
+assert totals == toTrieMap({"read": 8, "write": 1, "sync": 2})
+```
 
 ## TrieMultiMap
 
@@ -204,6 +220,9 @@ assert removed.len == 2 and 1 in removed and 2 in removed
 API: `initTrieSet`, `toTrieSet`, `len`, `contains`/`in`, `incl`, `excl`,
 `insert`, `erase`, `items`, `diff`, `+`, `*`, `-`, `<=`, `==`, `hash`, `$`.
 
+Union and intersection traverse the two tries together and reuse shared
+branches when combining related snapshots.
+
 ## TrieVec
 
 `TrieVec[T]` is an indexed sequence: a 32-way trie with a tail buffer.
@@ -261,6 +280,9 @@ assert both.take(2) == toFlexVec([1, 2])
 let edited = both.insert(1, 100).erase(0).pushFront(0)
 assert edited[0] == 0 and edited[1] == 100 and edited.len == 9
 
+let replaced = a.splice(1, 3, b)         # replace 2, 3, 4 with 6, 7, 8
+assert replaced == toFlexVec([1, 6, 7, 8, 5])
+
 var log = toFlexVec(["start"])
 log.add toFlexVec(["a", "b"])            # in-place append of another FlexVec
 assert log.len == 3
@@ -276,8 +298,13 @@ take a few times longer. Use `TrieVec` when you never need the extra
 operations.
 
 API: everything `TrieVec` has, plus `drop`, `[a .. b]`, `add` of another
-`FlexVec`, `pushFront`, `insert`, `erase`, `sameSnapshot`, and `toFlexVec`
+`FlexVec`, `pushFront`, `insert`, `erase`, `splice`, `sameSnapshot`, and `toFlexVec`
 from a `TrieVec`.
+
+`splice(start, deleteCount, replacement)` replaces a range and shares
+structure with its inputs. A count of zero inserts at `start`, including
+at `len`. An empty replacement deletes the range. The entire range must
+fit within the vector.
 
 `==` compares elements in order with their own `==`. With Nim's built-in
 float equality, a vector containing NaN compares unequal even to itself.
@@ -299,7 +326,7 @@ accept the two types mixed.
 var queue = toFlexDeque([3, 4])
 queue = queue.pushFront(2).pushFront(1)   # amortized O(1)
 assert queue == toFlexVec([1, 2, 3, 4])
-queue = queue.drop(1)                     # cheap while it stays in the head
+assert queue.popFirst() == 1              # removes and returns the front item
 let flat: FlexVec[int] = toFlexVec(queue) # O(log n); toFlexDeque is O(1)
 assert flat.len == 3
 ```
@@ -325,8 +352,12 @@ assert hash(name) == hash("wörld")             # same hash as the string
 
 var counts = initTrieMap[ImmStr, int]()        # O(1) key copies
 counts[name] = 1
-assert counts[toImmStr("wörld")] == 1
+assert counts["wörld"] == 1                   # probe directly with a string
 ```
+
+Maps with `ImmStr` keys accept plain `string` probes in `[]`, `in`,
+`hasKey`, `get`, and `getOrDefault`. Reading a JSON object member by
+name uses the same lookup and avoids allocating a temporary key.
 
 Like `string`, an `ImmStr` holds bytes, so UTF-8 text works as usual:
 `len` and indexing count bytes, and `runes`, `runeLen` and `validateUtf8`
