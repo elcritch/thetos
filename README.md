@@ -792,9 +792,8 @@ assert shared.load()["words"] == 2
 
 When both modules are imported, qualify types and constructors with the
 module name (`local.toTrieVec(...)`, `thetos.TrieMap[K, V]`); other procs
-resolve by argument type. `thetos.box` names the re-exported `box` module,
-so the shared constructor is written `box.box(x)` and the local one
-`local.box(x)`.
+resolve by argument type. Use `thetos.box(x)` for a shared box and
+`local.box(x)` for a thread-local box.
 
 With threads enabled, `Atom` rejects thread-local containers in its payload
 type, including through aliases and nested fields. Keep these values on the

@@ -51,8 +51,8 @@ suite "thetos/local":
     let lv = local.toFlexVec([1, 2, 3]) & local.toFlexVec([4])
     let tv = thetos.toTrieVec([1, 2, 3])
     check lv.len == 4 and lv[3] == 4 and tv.len == 3
-    # `thetos.box` names the re-exported module, so qualify with `box.box`.
-    check local.box("x")[] == box.box("x")[]
+    let sharedBox: thetos.Box[string] = thetos.box("x")
+    check sharedBox[] == local.box("x")[]
 
   test "thread-local containers are detected at any depth":
     type
