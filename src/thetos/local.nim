@@ -1,9 +1,9 @@
 ## Thread-local variants of the thetos containers, with plain (non-atomic)
 ## reference counts.
 ##
-## `local.TrieMap`, `local.TrieMultiMap`, `local.TrieBag`, `local.TrieSet`,
-## `local.TrieVec`, `local.FlexVec` and `local.Box` have the same API and behavior
-## as the containers in `thetos`, built from the same source. Their reference counts use plain
+## `local.TrieMap`, `local.OrderedMap`, `local.TrieMultiMap`, `local.TrieBag`,
+## `local.TrieSet`, `local.TrieVec`, `local.FlexVec` and `local.Box` have the same
+## API and behavior as the containers in `thetos`. Their reference counts use plain
 ## integer operations, which makes updates of shared versions faster (about
 ## 20% for maps and sets) but means a value must never be shared with, or
 ## sent to, another thread.
@@ -40,6 +40,7 @@ include ./private/triemapimpl
 include ./private/triebagimpl
 include ./private/triesetimpl
 include ./private/trievecimpl
+include ./private/orderedmapimpl
 include ./private/boximpl
 include ./private/flexvecimpl
 include ./private/triemultimapimpl

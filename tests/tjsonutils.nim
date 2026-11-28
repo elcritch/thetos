@@ -277,6 +277,14 @@ suite "JSON conversion hooks":
     expect ValueError:
       discard parseJsonValue("[1,2]").jsonTo(Box[int])
 
+  test "ordered maps round trip string keys in insertion order":
+    let m = toOrderedMap({"z": 1, "a": 2}).put("z", 3)
+    let expected = parseJsonValue("""[["z",3],["a",2]]""")
+    check persistent.toJson(m) == expected and expected.jsonTo(typeof(m)) == m
+    let localMap = local.toOrderedMap({"z": 3, "a": 2})
+    check persistent.toJson(localMap) == expected
+    check local.`==`(expected.jsonTo(typeof(localMap)), localMap)
+
   test "local containers use the same wire format":
     let original = (
       map: local.toTrieMap([(local.toImmStr("a"), local.toFlexStr("b"))]),
