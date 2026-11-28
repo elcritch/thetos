@@ -81,7 +81,7 @@ proc get*[K, V](m: TrieMap[K, V], key: K): Option[V] =
 proc `[]=`*[K, V](m: var TrieMap[K, V], key: K, value: sink V) =
   ## Sets `key` in this map value only; other copies are not affected.
   let h = keyHash(key)
-  if champInsert(m.root, 0, h, MapEntry[K, V](key: key, value: value)):
+  if champInsert(m.root, 0, h, MapEntry[K, V](key: ownedCopy(key), value: value)):
     inc m.size
 
 proc del*[K, V](m: var TrieMap[K, V], key: K) =

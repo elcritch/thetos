@@ -16,6 +16,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 |-----------------|----------------------------|---------------------------------------------|
 | `TrieMap[K, V]` | `immer::map`               | CHAMP hash trie, 32-way, 64-bit hashes      |
 | `TrieMultiMap[K, V]` | (no equivalent)       | Packed leaf or RRB tree of grouped values   |
+| `TrieBag[T]`    | (no equivalent)            | CHAMP hash trie of occurrence counts        |
 | `TrieSet[T]`    | `immer::set`               | CHAMP hash trie                             |
 | `TrieVec[T]`    | `immer::vector`            | 32-way radix-balanced tree with tail        |
 | `FlexVec[T]`    | `immer::flex_vector`       | relaxed radix-balanced (RRB) tree with tail |
@@ -42,7 +43,7 @@ assert w[0] == 1              # `w` still sees the old element
 ```
 
 `import thetos` brings in every container. Each one also has its own
-module (`thetos/triemap`, `thetos/triemultimap`, `thetos/trieset`, `thetos/trievec`,
+module (`thetos/triemap`, `thetos/triemultimap`, `thetos/triebag`, `thetos/trieset`, `thetos/trievec`,
 `thetos/flexvec`, `thetos/box`, `thetos/atom`, `thetos/immstr`,
 `thetos/flexstr`). Thread-local variants with
 non-atomic reference counts live in `thetos/local`; see
@@ -174,6 +175,32 @@ Inner nodes record the largest run-header hash in each subtree that contains
 a header. Finding a run takes O(log n) for a unique hash among n associations.
 When distinct keys share a hash, lookup checks those keys in turn and skips
 their value runs. Iterating a run of k values then takes O(k).
+
+## TrieBag
+
+`TrieBag[T]` is a multiset for inventories and frequency counts. It stores
+one positive count per distinct item in a `TrieMap`. Copies take O(1), and
+`len` and `keyCount` return the total occurrences and distinct items in O(1).
+
+```nim
+import thetos
+
+var stock = toTrieBag(["pear", "lime", "pear"])
+let restocked = stock.insert("lime", 4)
+stock.del("pear")
+assert stock.count("pear") == 1
+assert restocked.count("pear") == 2 and restocked.count("lime") == 5
+assert restocked.len == 7 and restocked.keyCount == 2
+```
+
+`add` and `del` change a variable. `insert` and `erase` return a new bag.
+Each takes an optional number of occurrences, defaulting to one. Removal
+stops at zero and drops the item. A missing item has count zero. An addition
+that would take the total past `high(int)` raises `OverflowDefect`.
+
+`items` yields each occurrence, `keys` yields each distinct item, and `pairs`
+yields one `(item, count)` per distinct item. All three iterate a snapshot
+in unspecified key order.
 
 ## TrieSet
 
@@ -434,6 +461,7 @@ case discriminators require a custom decoder.
 | `TrieMap` with `string`, `ImmStr`, or `FlexStr` keys | Object |
 | `TrieMap` with other key types | Array of `[key, value]` pairs |
 | `TrieMultiMap` | Array of `[key, value]` pairs preserving duplicates. |
+| `TrieBag` | Array of `[item, positiveCount]` pairs. Decoding adds counts for repeated items. |
 | `Box` | `[]` when empty, `[value]` when populated |
 
 The JSON benchmarks cover text I/O, typed conversions, and edit history.
@@ -613,7 +641,7 @@ API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 
 Atomic reference counts cost a little on every copy and update. For values
 that never leave one thread, `thetos/local` has the same containers with
-plain counts: `local.TrieMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.TrieVec`,
+plain counts: `local.TrieMap`, `local.TrieMultiMap`, `local.TrieBag`, `local.TrieSet`, `local.TrieVec`,
 `local.FlexVec` and `local.Box`. They are built from the same source and
 have the same API, but they are distinct types, so a program can use both
 kinds side by side.

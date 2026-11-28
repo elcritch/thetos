@@ -3,6 +3,7 @@
 ##
 ## * `TrieMap[K, V] <thetos/triemap.html>`_: CHAMP hash map
 ## * `TrieMultiMap[K, V] <thetos/triemultimap.html>`_: RRB hash multimap
+## * `TrieBag[T] <thetos/triebag.html>`_: counted multiset
 ## * `TrieSet[T] <thetos/trieset.html>`_: CHAMP hash set
 ## * `TrieVec[T] <thetos/trievec.html>`_: radix-balanced vector
 ## * `FlexVec[T] <thetos/flexvec.html>`_: relaxed radix-balanced vector with
@@ -28,5 +29,9 @@
 ## between threads at all, so there every container uses plain counts.
 
 import
-  thetos/[triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr]
-export triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr
+  thetos/[
+    triemap, triemultimap, triebag, trieset, trievec, flexvec, box, atom, immstr,
+    flexstr,
+  ]
+export
+  triemap, triemultimap, triebag, trieset, trievec, flexvec, box, atom, immstr, flexstr

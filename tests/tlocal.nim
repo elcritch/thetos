@@ -23,6 +23,7 @@ suite "thetos/local":
   test "local and atomic containers are distinct types":
     check not (local.TrieMap[int, int] is thetos.TrieMap[int, int])
     check not (local.TrieMultiMap[int, int] is thetos.TrieMultiMap[int, int])
+    check not (local.TrieBag[int] is thetos.TrieBag[int])
     check not (local.TrieSet[int] is thetos.TrieSet[int])
     check not (local.TrieVec[int] is thetos.TrieVec[int])
     check not (local.FlexVec[int] is thetos.FlexVec[int])
@@ -58,6 +59,9 @@ suite "thetos/local":
 
     check holdsLocalContainers(local.TrieMap[int, int])
     check holdsLocalContainers(local.TrieMultiMap[int, int])
+    check holdsLocalContainers(local.TrieBag[int])
+    check holdsLocalContainers(thetos.TrieBag[local.Box[int]])
+    check not holdsLocalContainers(thetos.TrieBag[int])
     check holdsLocalContainers(thetos.TrieMultiMap[local.Box[int], int])
     check not holdsLocalContainers(thetos.TrieMultiMap[int, int])
     check holdsLocalContainers(local.Box[string])
