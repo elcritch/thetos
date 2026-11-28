@@ -363,6 +363,26 @@ suite "Persistent JSON builders":
     let m = toTrieMultiMap([("x", 1), ("x", 2), ("x", 1)])
     check toJson(m).jsonTo(typeof(m)) == m
 
+  test "bags round trip distinct counts and validate input before replacing a bag":
+    var bag = initTrieBag[string]()
+    bag.add("x", high(int))
+    let node = persistent.toJson(bag)
+    check node.len == 1 and node[0][1].getInt == high(int)
+    check node.jsonTo(typeof(bag)) == bag
+    let counts = parseJsonValue("""[["x",2],["x",3]]""")
+    check counts.jsonTo(TrieBag[string]).count("x") == 5
+    check persistent.toJson(counts.jsonTo(local.TrieBag[string])) ==
+      parseJsonValue("""[["x",5]]""")
+    for text in [
+      """[["x",0]]""",
+      """[["x",-1]]""",
+      """[["x",2],["bad"]]""",
+      "[[\"x\"," & $high(int) & "],[\"y\",1]]",
+    ]:
+      expect ValueError:
+        persistent.fromJson(bag, parseJsonValue(text))
+      check bag.len == high(int) and bag.count("x") == high(int)
+
 type Failable = distinct int
 proc toJsonHook(value: Failable): JsonNode =
   if int(value) < 0:

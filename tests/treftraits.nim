@@ -103,6 +103,8 @@ suite "holdsNimRefs":
     check not holdsNimRefs(TrieMultiMap[int, string])
     check holdsNimRefs(TrieMultiMap[Node, int])
     check holdsNimRefs(TrieMultiMap[int, Node])
+    check not holdsNimRefs(TrieBag[int])
+    check holdsNimRefs(TrieBag[Node])
     check not holdsNimRefs(TrieSet[int])
     check not holdsNimRefs(TrieVec[TrieMap[string, seq[int]]])
     check not holdsNimRefs(Box[Plain])

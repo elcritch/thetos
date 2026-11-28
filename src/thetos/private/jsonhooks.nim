@@ -139,6 +139,24 @@ proc fromJsonHook*[K, V](
       decoded.add(key, item)
   value = decoded
 
+proc toJsonHook*[T](
+    value: TrieBag[T] | local.TrieBag[T], opt = initToJsonOptions()
+): JsonNode =
+  result = newJArray()
+  for item, count in pairs(value):
+    result.add(toJson((item, count), opt))
+
+proc fromJsonHook*[T](
+    value: var (TrieBag[T] | local.TrieBag[T]), node: JsonNode, opt = Joptions()
+) =
+  var decoded: typeof(value)
+  for pair in node.items:
+    let (item, count) = jsonTo(pair, (T, Positive), opt)
+    if count > high(int) - decoded.len:
+      raise newException(ValueError, "TrieBag length exceeds high(int)")
+    decoded.add(item, count)
+  value = decoded
+
 proc toJsonHook*[T](value: Option[T], opt = initToJsonOptions()): JsonNode =
   if value.isSome:
     toJson(value.get, opt)

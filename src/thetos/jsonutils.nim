@@ -21,8 +21,11 @@ import
   ]
 from std/json import JsonNodeKind, `$`, `[]=`, add, items, pairs
 import
-  ./[box, flexstr, flexvec, immstr, orderedmap, triemap, triemultimap, trieset, trievec]
-from ./local import `[]`, `[]=`, `$`, add, incl, isEmpty, items, pairs
+  ./[
+    box, flexstr, flexvec, immstr, orderedmap, triebag, triemap, triemultimap, trieset,
+    trievec,
+  ]
+from ./local import `[]`, `[]=`, `$`, add, incl, isEmpty, items, len, pairs
 from ./private/core import raiseKeyError, resetOnError
 from ./triemap {.all.} as maps import findWritableValue
 from ./flexvec {.all.} as vectors import writableValue
