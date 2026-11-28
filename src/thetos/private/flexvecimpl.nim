@@ -1030,6 +1030,29 @@ proc pop*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H]): T =
       result = v.tail.elemArr[c - 1]
     truncate(v, v.size - 1)
 
+proc popFirst*[T](v: var FlexDeque[T]): T =
+  ## Removes and returns the first element. Raises `IndexDefect` when empty.
+  if v.size == 0:
+    raiseIndex(0, 0)
+  let front = (if v.head != nil: v.head elif v.root == nil: v.tail else: nil)
+  if front != nil and isUnique(front):
+    let es = front.elemArr
+    result = move(es[0])
+    if front.count == 1:
+      dropFront(v, 1)
+    else:
+      when supportsCopyMem(T):
+        moveMem(addr es[0], addr es[1], (front.count - 1) * sizeof(T))
+      else:
+        for i in 1 ..< front.count:
+          es[i - 1] = move(es[i])
+      dec front.count
+      dec v.size
+  else:
+    resetOnError(result):
+      result = v.first
+      dropFront(v, 1)
+
 proc pushBackImpl[T, H](v: sink FlexImpl[T, H], x: sink T): FlexImpl[T, H] =
   result = v
   resetOnError(result):
@@ -1161,6 +1184,30 @@ proc erase*[T; H: auto = FlexNoHead](
     resetOnError(right):
       dropFront(right, i + 1, toHead = false)
       truncate(result, i)
+      result.add(right)
+
+proc splice*[T; H, G: auto = FlexNoHead](
+    v: sink FlexImpl[T, H], start, deleteCount: Natural, replacement: FlexImpl[T, G]
+): FlexImpl[T, H] =
+  ## Replaces `deleteCount` elements starting at `start` with `replacement`.
+  ## The result keeps the receiver's type and shares its untouched subtrees.
+  ## `start == len` appends; the deleted range must fit within the vector.
+  if start > v.size:
+    raiseIndex(start, v.size + 1)
+  if deleteCount > v.size - start:
+    raiseIndex(deleteCount, v.size - start + 1)
+  if replacement.size > high(int) - (v.size - deleteCount):
+    raiseFlexOverflow()
+  let keep = `=dup`(replacement)
+  result = v
+  if deleteCount == 0 and keep.size == 0:
+    return
+  resetOnError(result):
+    var right = result
+    resetOnError(right):
+      dropFront(right, start + deleteCount, toHead = false)
+      truncate(result, start)
+      result.add(keep)
       result.add(right)
 
 proc toFlexVec*[T](xs: openArray[T]): FlexVec[T] =
