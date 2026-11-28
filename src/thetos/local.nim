@@ -1,10 +1,10 @@
 ## Thread-local variants of the thetos containers, with plain (non-atomic)
 ## reference counts.
 ##
-## `local.TrieMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.SortedMap`,
-## `local.SortedSet`, `local.TrieVec`, `local.FlexVec` and
-## `local.Box` have the same API and behavior as the containers in
-## `thetos`, built from the same source. Their reference counts use plain
+## `local.TrieMap`, `local.OrderedMap`, `local.TrieMultiMap`, `local.TrieBag`,
+## `local.TrieSet`, `local.SortedMap`, `local.SortedSet`, `local.TrieVec`,
+## `local.FlexVec` and `local.Box` have the same API and behavior as the containers in
+## `thetos`. Their reference counts use plain
 ## integer operations, which makes updates of shared versions faster (about
 ## 20% for maps and sets) but means a value must never be shared with, or
 ## sent to, another thread.
@@ -35,15 +35,17 @@ export DiffKind
 
 type RcCount = int
 
+include ./private/immstrimpl
 include ./private/champimpl
 include ./private/triemapimpl
+include ./private/triebagimpl
 include ./private/triesetimpl
 include ./private/trievecimpl
+include ./private/orderedmapimpl
 include ./private/boximpl
 include ./private/sortedtreeimpl
 include ./private/sortedmapimpl
 include ./private/sortedsetimpl
 include ./private/flexvecimpl
 include ./private/triemultimapimpl
-include ./private/immstrimpl
 include ./private/flexstrimpl

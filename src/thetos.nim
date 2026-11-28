@@ -2,7 +2,9 @@
 ## library immer.
 ##
 ## * `TrieMap[K, V] <thetos/triemap.html>`_: CHAMP hash map
+## * `OrderedMap[K, V] <thetos/orderedmap.html>`_: insertion-ordered hash map
 ## * `TrieMultiMap[K, V] <thetos/triemultimap.html>`_: RRB hash multimap
+## * `TrieBag[T] <thetos/triebag.html>`_: counted multiset
 ## * `TrieSet[T] <thetos/trieset.html>`_: CHAMP hash set
 ## * `SortedMap[K, V] <thetos/sortedmap.html>`_ and
 ##   `SortedSet[T] <thetos/sortedset.html>`_: comparison-ordered AVL trees
@@ -31,9 +33,9 @@
 
 import
   thetos/[
-    triemap, triemultimap, trieset, sortedmap, sortedset, trievec, flexvec, box, atom,
-    immstr, flexstr,
+    triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
+    flexvec, box, atom, immstr, flexstr,
   ]
 export
-  triemap, triemultimap, trieset, sortedmap, sortedset, trievec, flexvec, box, atom,
-  immstr, flexstr
+  triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
+  flexvec, box, atom, immstr, flexstr

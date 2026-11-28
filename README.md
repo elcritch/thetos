@@ -15,7 +15,9 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | thetos          | immer                      | Structure                                   |
 |-----------------|----------------------------|---------------------------------------------|
 | `TrieMap[K, V]` | `immer::map`               | CHAMP hash trie, 32-way, 64-bit hashes      |
+| `OrderedMap[K, V]` | —                       | CHAMP key index and insertion-ordered vector |
 | `TrieMultiMap[K, V]` | (no equivalent)       | Packed leaf or RRB tree of grouped values   |
+| `TrieBag[T]`    | (no equivalent)            | CHAMP hash trie of occurrence counts        |
 | `TrieSet[T]`    | `immer::set`               | CHAMP hash trie                             |
 | `SortedMap[K, V]`, `SortedSet[T]` | (no equivalent) | Comparison-ordered AVL tree |
 | `TrieVec[T]`    | `immer::vector`            | 32-way radix-balanced tree with tail        |
@@ -43,9 +45,10 @@ assert w[0] == 1              # `w` still sees the old element
 ```
 
 `import thetos` brings in every container. Each one also has its own
-module (`thetos/triemap`, `thetos/triemultimap`, `thetos/trieset`,
-`thetos/sortedmap`, `thetos/sortedset`, `thetos/trievec`, `thetos/flexvec`,
-`thetos/box`, `thetos/atom`, `thetos/immstr`, `thetos/flexstr`). Thread-local variants with
+module (`thetos/triemap`, `thetos/orderedmap`, `thetos/triemultimap`, `thetos/triebag`,
+`thetos/trieset`, `thetos/sortedmap`, `thetos/sortedset`, `thetos/trievec`,
+`thetos/flexvec`, `thetos/box`, `thetos/atom`, `thetos/immstr`, `thetos/flexstr`).
+Thread-local variants with
 non-atomic reference counts live in `thetos/local`; see
 [Thread-local containers](#thread-local-containers).
 
@@ -132,7 +135,50 @@ assert "changed 2: two -> deux" in changes
 
 API: `initTrieMap`, `toTrieMap`, `len`, `contains`/`in`, `hasKey`, `[]`,
 `getOrDefault`, `get`, `[]=`, `del`, `put`, `erase`, `update`, `updateIt`,
-`pairs`, `keys`, `values`, `diff`, `==`, `hash`, `$`.
+`merge`, `mergeWith`, `pairs`, `keys`, `values`, `diff`, `==`, `hash`, `$`.
+
+`merge` takes the right-hand value for each key present on both sides.
+`mergeWith` calls a function once per common key, passing its left and
+right values in that order. This also applies when merging a map with
+itself. Both operations can share whole branches that occur on one side.
+
+```nim
+let defaults = toTrieMap({"width": 80, "height": 24})
+let overrides = toTrieMap({"width": 120})
+assert defaults.merge(overrides)["width"] == 120
+
+let morning = toTrieMap({"read": 3, "write": 1})
+let evening = toTrieMap({"read": 5, "sync": 2})
+let totals = morning.mergeWith(evening, proc(a, b: int): int = a + b)
+assert totals == toTrieMap({"read": 8, "write": 1, "sync": 2})
+```
+
+## OrderedMap
+
+`OrderedMap[K, V]` traverses keys, values, and pairs in insertion order.
+Replacing a value keeps its key's position. Deleting and reinserting a key
+appends it. Equality and hashing take insertion order into account.
+
+```nim
+import std/sequtils
+import thetos
+
+var jobs = toOrderedMap({"build": 1, "test": 2, "publish": 3})
+let original = jobs
+jobs["test"] = 4
+assert toSeq(jobs.values) == @[1, 4, 3]
+jobs.del("build")
+jobs["build"] = 5
+assert toSeq(jobs.keys) == @["test", "publish", "build"]
+assert toSeq(original.keys) == @["build", "test", "publish"]
+```
+
+A `TrieMap` indexes positions in a `TrieVec` of entries. Copies take O(1).
+With well-distributed hashes, lookup, insertion, replacement, and ordinary
+deletion take O(log32 n). Deletion clears the slot and releases its key and
+value in the new version. When more than half the slots are vacant, deletion
+also rebuilds the index and vector in O(n log32 n). Iterators skip vacant slots
+and visit at most twice as many slots as there are live entries.
 
 ## TrieMultiMap
 
@@ -174,6 +220,32 @@ a header. Finding a run takes O(log n) for a unique hash among n associations.
 When distinct keys share a hash, lookup checks those keys in turn and skips
 their value runs. Iterating a run of k values then takes O(k).
 
+## TrieBag
+
+`TrieBag[T]` is a multiset for inventories and frequency counts. It stores
+one positive count per distinct item in a `TrieMap`. Copies take O(1), and
+`len` and `keyCount` return the total occurrences and distinct items in O(1).
+
+```nim
+import thetos
+
+var stock = toTrieBag(["pear", "lime", "pear"])
+let restocked = stock.insert("lime", 4)
+stock.del("pear")
+assert stock.count("pear") == 1
+assert restocked.count("pear") == 2 and restocked.count("lime") == 5
+assert restocked.len == 7 and restocked.keyCount == 2
+```
+
+`add` and `del` change a variable. `insert` and `erase` return a new bag.
+Each takes an optional number of occurrences, defaulting to one. Removal
+stops at zero and drops the item. A missing item has count zero. An addition
+that would take the total past `high(int)` raises `OverflowDefect`.
+
+`items` yields each occurrence, `keys` yields each distinct item, and `pairs`
+yields one `(item, count)` per distinct item. All three iterate a snapshot
+in unspecified key order.
+
 ## TrieSet
 
 `TrieSet[T]` is a hash set built on the same trie as `TrieMap`.
@@ -202,6 +274,9 @@ assert removed.len == 2 and 1 in removed and 2 in removed
 
 API: `initTrieSet`, `toTrieSet`, `len`, `contains`/`in`, `incl`, `excl`,
 `insert`, `erase`, `items`, `diff`, `+`, `*`, `-`, `<=`, `==`, `hash`, `$`.
+
+Union and intersection traverse the two tries together and reuse shared
+branches when combining related snapshots.
 
 ## SortedMap and SortedSet
 
@@ -294,6 +369,9 @@ assert both.take(2) == toFlexVec([1, 2])
 let edited = both.insert(1, 100).erase(0).pushFront(0)
 assert edited[0] == 0 and edited[1] == 100 and edited.len == 9
 
+let replaced = a.splice(1, 3, b)         # replace 2, 3, 4 with 6, 7, 8
+assert replaced == toFlexVec([1, 6, 7, 8, 5])
+
 var log = toFlexVec(["start"])
 log.add toFlexVec(["a", "b"])            # in-place append of another FlexVec
 assert log.len == 3
@@ -309,8 +387,13 @@ take a few times longer. Use `TrieVec` when you never need the extra
 operations.
 
 API: everything `TrieVec` has, plus `drop`, `[a .. b]`, `add` of another
-`FlexVec`, `pushFront`, `insert`, `erase`, `sameSnapshot`, and `toFlexVec`
+`FlexVec`, `pushFront`, `insert`, `erase`, `splice`, `sameSnapshot`, and `toFlexVec`
 from a `TrieVec`.
+
+`splice(start, deleteCount, replacement)` replaces a range and shares
+structure with its inputs. A count of zero inserts at `start`, including
+at `len`. An empty replacement deletes the range. The entire range must
+fit within the vector.
 
 `==` compares elements in order with their own `==`. With Nim's built-in
 float equality, a vector containing NaN compares unequal even to itself.
@@ -332,7 +415,7 @@ accept the two types mixed.
 var queue = toFlexDeque([3, 4])
 queue = queue.pushFront(2).pushFront(1)   # amortized O(1)
 assert queue == toFlexVec([1, 2, 3, 4])
-queue = queue.drop(1)                     # cheap while it stays in the head
+assert queue.popFirst() == 1              # removes and returns the front item
 let flat: FlexVec[int] = toFlexVec(queue) # O(log n); toFlexDeque is O(1)
 assert flat.len == 3
 ```
@@ -358,8 +441,12 @@ assert hash(name) == hash("wörld")             # same hash as the string
 
 var counts = initTrieMap[ImmStr, int]()        # O(1) key copies
 counts[name] = 1
-assert counts[toImmStr("wörld")] == 1
+assert counts["wörld"] == 1                   # probe directly with a string
 ```
+
+Maps with `ImmStr` keys accept plain `string` probes in `[]`, `in`,
+`hasKey`, `get`, and `getOrDefault`. Reading a JSON object member by
+name uses the same lookup and avoids allocating a temporary key.
 
 Like `string`, an `ImmStr` holds bytes, so UTF-8 text works as usual:
 `len` and indexing count bytes, and `runes`, `runeLen` and `validateUtf8`
@@ -467,7 +554,9 @@ case discriminators require a custom decoder.
 | `SortedSet` | Array in ascending order |
 | `TrieMap` or `SortedMap` with string-like keys (`string`, `ImmStr`, `FlexStr`) | Object |
 | `TrieMap` or `SortedMap` with other key types | Array of `[key, value]` pairs |
+| `OrderedMap` | Array of `[key, value]` pairs in insertion order, including for string keys |
 | `TrieMultiMap` | Array of `[key, value]` pairs preserving duplicates. |
+| `TrieBag` | Array of `[item, positiveCount]` pairs. Decoding adds counts for repeated items. |
 | `Box` | `[]` when empty, `[value]` when populated |
 
 The JSON benchmarks cover text I/O, typed conversions, and edit history.
@@ -647,8 +736,8 @@ API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 
 Atomic reference counts cost a little on every copy and update. For values
 that never leave one thread, `thetos/local` has the same containers with
-plain counts: `local.TrieMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.SortedMap`,
-`local.SortedSet`, `local.TrieVec`,
+plain counts: `local.TrieMap`, `local.OrderedMap`, `local.TrieMultiMap`,
+`local.TrieBag`, `local.TrieSet`, `local.SortedMap`, `local.SortedSet`, `local.TrieVec`,
 `local.FlexVec` and `local.Box`. They are built from the same source and
 have the same API, but they are distinct types, so a program can use both
 kinds side by side.
