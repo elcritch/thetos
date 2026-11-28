@@ -22,8 +22,8 @@ import
 from std/json import JsonNodeKind, `$`, `[]=`, add, items, pairs
 import
   ./[
-    box, flexstr, flexvec, immstr, orderedmap, triebag, triemap, triemultimap, trieset,
-    trievec,
+    box, flexstr, flexvec, immstr, orderedmap, sortedmap, sortedset, triebag, triemap,
+    triemultimap, trieset, trievec,
   ]
 from ./local import `[]`, `[]=`, `$`, add, incl, isEmpty, items, len, pairs
 from ./private/core import raiseKeyError, resetOnError

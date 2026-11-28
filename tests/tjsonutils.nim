@@ -267,6 +267,21 @@ suite "JSON conversion hooks":
     check parseJsonValue("""[[2,"two"],[2,"second"]]""").jsonTo(typeof(indexed))[2] ==
       "second"
 
+  test "sorted collections round trip through typed JSON conversion":
+    let times = toSortedMap([(20, "later"), (10, "early")])
+    let names = local.toSortedMap([("b", 2), ("a", 1)])
+    let ids = toSortedSet([5, 2, 3])
+    let localIds = local.toSortedSet([5, 2, 3])
+    check $persistent.toJson(times) == """[[10,"early"],[20,"later"]]"""
+    check persistent.toJson(times).jsonTo(typeof(times)) == times
+    let namesNode = persistent.toJson(names)
+    check namesNode == parseJsonValue("""{"a":1,"b":2}""")
+    check persistent.toJson(namesNode.jsonTo(typeof(names))) == namesNode
+    check $persistent.toJson(ids) == "[2,3,5]"
+    check persistent.toJson(ids).jsonTo(typeof(ids)) == ids
+    check persistent.toJson(persistent.toJson(localIds).jsonTo(typeof(localIds))) ==
+      persistent.toJson(ids)
+
   test "empty and full boxes round trip even when the contents are null":
     let full = box(none(int))
     let empty = default(Box[Option[int]])

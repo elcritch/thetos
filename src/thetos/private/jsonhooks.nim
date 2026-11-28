@@ -57,11 +57,12 @@ proc jsonTo*[T](node: JsonValue, target: typedesc[T], opt = Joptions()): T =
 
 type
   JsonSequence[T] =
-    TrieVec[T] | FlexVec[T] | FlexDeque[T] | TrieSet[T] | local.TrieVec[T] |
-    local.FlexVec[T] | local.FlexDeque[T] | local.TrieSet[T] | HashSet[T] | OrderedSet[
-      T
-    ]
-  JsonMap[K, V] = TrieMap[K, V] | local.TrieMap[K, V] | Table[K, V] | OrderedTable[K, V]
+    TrieVec[T] | FlexVec[T] | FlexDeque[T] | TrieSet[T] | SortedSet[T] |
+    local.SortedSet[T] | local.TrieVec[T] | local.FlexVec[T] | local.FlexDeque[T] |
+    local.TrieSet[T] | HashSet[T] | OrderedSet[T]
+  JsonMap[K, V] =
+    TrieMap[K, V] | local.TrieMap[K, V] | SortedMap[K, V] | local.SortedMap[K, V] |
+    Table[K, V] | OrderedTable[K, V]
   JsonPairMap[K, V] =
     OrderedMap[K, V] | local.OrderedMap[K, V] | TrieMultiMap[K, V] |
     local.TrieMultiMap[K, V]
@@ -95,7 +96,9 @@ proc fromJsonHook*[T](value: var JsonSequence[T], node: JsonNode, opt = Joptions
   var decoded: typeof(value)
   for item in node.items:
     let element = jsonTo(item, T, opt)
-    when value is TrieSet[T] | local.TrieSet[T] | HashSet[T] | OrderedSet[T]:
+    when value is
+        TrieSet[T] | local.TrieSet[T] | SortedSet[T] | local.SortedSet[T] | HashSet[T] |
+        OrderedSet[T]:
       decoded.incl(element)
     else:
       decoded.add(element)

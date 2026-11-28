@@ -6,6 +6,8 @@
 ## * `TrieMultiMap[K, V] <thetos/triemultimap.html>`_: RRB hash multimap
 ## * `TrieBag[T] <thetos/triebag.html>`_: counted multiset
 ## * `TrieSet[T] <thetos/trieset.html>`_: CHAMP hash set
+## * `SortedMap[K, V] <thetos/sortedmap.html>`_ and
+##   `SortedSet[T] <thetos/sortedset.html>`_: comparison-ordered AVL trees
 ## * `TrieVec[T] <thetos/trievec.html>`_: radix-balanced vector
 ## * `FlexVec[T] <thetos/flexvec.html>`_: relaxed radix-balanced vector with
 ##   O(log n) concatenation and slicing, and `FlexDeque[T]`, the same with
@@ -31,9 +33,9 @@
 
 import
   thetos/[
-    triemap, orderedmap, triemultimap, triebag, trieset, trievec, flexvec, box, atom,
-    immstr, flexstr,
+    triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
+    flexvec, box, atom, immstr, flexstr,
   ]
 export
-  triemap, orderedmap, triemultimap, triebag, trieset, trievec, flexvec, box, atom,
-  immstr, flexstr
+  triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
+  flexvec, box, atom, immstr, flexstr

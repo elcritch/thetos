@@ -26,6 +26,8 @@ suite "thetos/local":
     check not (local.TrieMultiMap[int, int] is thetos.TrieMultiMap[int, int])
     check not (local.TrieBag[int] is thetos.TrieBag[int])
     check not (local.TrieSet[int] is thetos.TrieSet[int])
+    check not (local.SortedMap[int, int] is thetos.SortedMap[int, int])
+    check not (local.SortedSet[int] is thetos.SortedSet[int])
     check not (local.TrieVec[int] is thetos.TrieVec[int])
     check not (local.FlexVec[int] is thetos.FlexVec[int])
     check not (local.Box[int] is thetos.Box[int])
@@ -48,8 +50,8 @@ suite "thetos/local":
     let lv = local.toFlexVec([1, 2, 3]) & local.toFlexVec([4])
     let tv = thetos.toTrieVec([1, 2, 3])
     check lv.len == 4 and lv[3] == 4 and tv.len == 3
-    # `thetos.box` names the re-exported module, so qualify with `box.box`.
-    check local.box("x")[] == box.box("x")[]
+    let sharedBox: thetos.Box[string] = thetos.box("x")
+    check sharedBox[] == local.box("x")[]
 
   test "thread-local containers are detected at any depth":
     type
@@ -68,6 +70,10 @@ suite "thetos/local":
     check not holdsLocalContainers(thetos.TrieBag[int])
     check holdsLocalContainers(thetos.TrieMultiMap[local.Box[int], int])
     check not holdsLocalContainers(thetos.TrieMultiMap[int, int])
+    check holdsLocalContainers(local.SortedMap[int, int])
+    check holdsLocalContainers(local.SortedSet[int])
+    check holdsLocalContainers(thetos.SortedMap[int, local.Box[int]])
+    check not holdsLocalContainers(thetos.SortedSet[int])
     check holdsLocalContainers(local.Box[string])
     check holdsLocalContainers(local.ImmStr)
     check holdsLocalContainers(local.FlexStr)
