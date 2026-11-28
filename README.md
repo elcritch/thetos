@@ -15,6 +15,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | thetos          | immer                      | Structure                                   |
 |-----------------|----------------------------|---------------------------------------------|
 | `TrieMap[K, V]` | `immer::map`               | CHAMP hash trie, 32-way, 64-bit hashes      |
+| `OrderedMap[K, V]` | —                       | CHAMP key index and insertion-ordered vector |
 | `TrieMultiMap[K, V]` | (no equivalent)       | Packed leaf or RRB tree of grouped values   |
 | `TrieSet[T]`    | `immer::set`               | CHAMP hash trie                             |
 | `TrieVec[T]`    | `immer::vector`            | 32-way radix-balanced tree with tail        |
@@ -42,7 +43,7 @@ assert w[0] == 1              # `w` still sees the old element
 ```
 
 `import thetos` brings in every container. Each one also has its own
-module (`thetos/triemap`, `thetos/triemultimap`, `thetos/trieset`, `thetos/trievec`,
+module (`thetos/triemap`, `thetos/orderedmap`, `thetos/triemultimap`, `thetos/trieset`, `thetos/trievec`,
 `thetos/flexvec`, `thetos/box`, `thetos/atom`, `thetos/immstr`,
 `thetos/flexstr`). Thread-local variants with
 non-atomic reference counts live in `thetos/local`; see
@@ -134,6 +135,33 @@ assert "changed 2: two -> deux" in changes
 API: `initTrieMap`, `toTrieMap`, `len`, `contains`/`in`, `hasKey`, `[]`,
 `getOrDefault`, `get`, `[]=`, `del`, `put`, `erase`, `update`, `updateIt`,
 `pairs`, `keys`, `values`, `diff`, `==`, `hash`, `$`.
+
+## OrderedMap
+
+`OrderedMap[K, V]` traverses keys, values, and pairs in insertion order.
+Replacing a value keeps its key's position. Deleting and reinserting a key
+appends it. Equality and hashing take insertion order into account.
+
+```nim
+import std/sequtils
+import thetos
+
+var jobs = toOrderedMap({"build": 1, "test": 2, "publish": 3})
+let original = jobs
+jobs["test"] = 4
+assert toSeq(jobs.values) == @[1, 4, 3]
+jobs.del("build")
+jobs["build"] = 5
+assert toSeq(jobs.keys) == @["test", "publish", "build"]
+assert toSeq(original.keys) == @["build", "test", "publish"]
+```
+
+A `TrieMap` indexes positions in a `TrieVec` of entries. Copies take O(1).
+With well-distributed hashes, lookup, insertion, replacement, and ordinary
+deletion take O(log32 n). Deletion clears the slot and releases its key and
+value in the new version. When more than half the slots are vacant, deletion
+also rebuilds the index and vector in O(n log32 n). Iterators skip vacant slots
+and visit at most twice as many slots as there are live entries.
 
 ## TrieMultiMap
 
@@ -433,6 +461,7 @@ case discriminators require a custom decoder.
 | `TrieVec`, `FlexVec`, `FlexDeque`, `TrieSet` | Array. Set order is unspecified. |
 | `TrieMap` with `string`, `ImmStr`, or `FlexStr` keys | Object |
 | `TrieMap` with other key types | Array of `[key, value]` pairs |
+| `OrderedMap` | Array of `[key, value]` pairs in insertion order, including for string keys |
 | `TrieMultiMap` | Array of `[key, value]` pairs preserving duplicates. |
 | `Box` | `[]` when empty, `[value]` when populated |
 
@@ -613,7 +642,7 @@ API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 
 Atomic reference counts cost a little on every copy and update. For values
 that never leave one thread, `thetos/local` has the same containers with
-plain counts: `local.TrieMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.TrieVec`,
+plain counts: `local.TrieMap`, `local.OrderedMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.TrieVec`,
 `local.FlexVec` and `local.Box`. They are built from the same source and
 have the same API, but they are distinct types, so a program can use both
 kinds side by side.

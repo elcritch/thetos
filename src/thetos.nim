@@ -2,6 +2,7 @@
 ## library immer.
 ##
 ## * `TrieMap[K, V] <thetos/triemap.html>`_: CHAMP hash map
+## * `OrderedMap[K, V] <thetos/orderedmap.html>`_: insertion-ordered hash map
 ## * `TrieMultiMap[K, V] <thetos/triemultimap.html>`_: RRB hash multimap
 ## * `TrieSet[T] <thetos/trieset.html>`_: CHAMP hash set
 ## * `TrieVec[T] <thetos/trievec.html>`_: radix-balanced vector
@@ -28,5 +29,10 @@
 ## between threads at all, so there every container uses plain counts.
 
 import
-  thetos/[triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr]
-export triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr
+  thetos/[
+    triemap, orderedmap, triemultimap, trieset, trievec, flexvec, box, atom, immstr,
+    flexstr,
+  ]
+export
+  triemap, orderedmap, triemultimap, trieset, trievec, flexvec, box, atom, immstr,
+  flexstr
