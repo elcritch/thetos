@@ -16,6 +16,12 @@ type
     status: Status
     count: int
 
+  QueuedJob = object
+    priority, id: int
+
+proc `<`(a, b: QueuedJob): bool =
+  a.priority < b.priority
+
 proc toJsonHook(value: Label, opt: ToJsonOptions): JsonNode =
   newJString("label:" & string(value))
 
@@ -211,6 +217,21 @@ suite "Persistent JsonValue":
       check prior["version"].getInt == 1 and state.load()["version"].getInt == 2
 
 suite "JSON conversion hooks":
+  test "priority queues round trip removal order including distinct tied jobs":
+    let base =
+      toPriorityQueue([QueuedJob(priority: 2, id: 7), QueuedJob(priority: 1, id: 0)])
+    let q = base.meld(base.insert(QueuedJob(priority: 1, id: 2)))
+    let data = persistent.toJson(q)
+    check data.kind == JArray and data.len == q.len
+    check data[0]["priority"].getInt == 1 and data[q.len - 1]["priority"].getInt == 2
+    check data.jsonTo(typeof(q)) == q
+    let same = data.jsonTo(local.PriorityQueue[QueuedJob])
+    check persistent.toJson(same) == data
+    var destination = q
+    expect ValueError:
+      persistent.fromJson(destination, initJsonObject())
+    check destination == q
+
   test "persistent options and custom hooks work inside nested containers":
     let entries = toFlexVec([Entry(label: Label("first"), status: ready, count: 2)])
     let source = (entries: entries, meta: {"optional": some(3)}.toTable)

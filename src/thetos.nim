@@ -4,6 +4,7 @@
 ## * `TrieMap[K, V] <thetos/triemap.html>`_: CHAMP hash map
 ## * `TrieMultiMap[K, V] <thetos/triemultimap.html>`_: RRB hash multimap
 ## * `TrieSet[T] <thetos/trieset.html>`_: CHAMP hash set
+## * `PriorityQueue[T] <thetos/priorityqueue.html>`_: meldable min-priority queue
 ## * `TrieVec[T] <thetos/trievec.html>`_: radix-balanced vector
 ## * `FlexVec[T] <thetos/flexvec.html>`_: relaxed radix-balanced vector with
 ##   O(log n) concatenation and slicing, and `FlexDeque[T]`, the same with
@@ -28,5 +29,10 @@
 ## between threads at all, so there every container uses plain counts.
 
 import
-  thetos/[triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr]
-export triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr
+  thetos/[
+    triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr,
+    priorityqueue,
+  ]
+export
+  triemap, triemultimap, trieset, trievec, flexvec, box, atom, immstr, flexstr,
+  priorityqueue

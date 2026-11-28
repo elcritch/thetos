@@ -2,7 +2,7 @@
 ## containers must not depend on atomic `ref` counting.
 
 import std/[unittest, typedthreads]
-import thetos/[atom, triemap, triemultimap, trievec, trieset]
+import thetos/[atom, priorityqueue, triemap, triemultimap, trievec, trieset]
 
 const
   threadCount = 8
@@ -123,3 +123,27 @@ suite "threads":
       createThread(ts[i], adder, i)
     joinThreads(ts)
     check a.load().len == 2_000
+
+  test "workers publish priority queues by melding into an atom":
+    var pending {.global.}: Atom[PriorityQueue[int]]
+    let initial = toPriorityQueue([-1])
+    pending.store(initial)
+    proc submit(id: int) {.thread.} =
+      for batch in 0 ..< 16:
+        let key = id * 32 + 2 * batch
+        let jobs = toPriorityQueue([key + 1, key])
+        pending.update(
+          proc(q: PriorityQueue[int]): PriorityQueue[int] =
+            q.meld(jobs)
+        )
+
+    var workers: array[threadCount, Thread[int]]
+    for i in 0 ..< workers.len:
+      createThread(workers[i], submit, i)
+    joinThreads(workers)
+    var merged = pending.load()
+    check initial.len == 1 and initial.peek == -1
+    for expected in -1 ..< threadCount * 32:
+      check merged.pop() == expected
+    check merged.isEmpty and pending.load().len == 1 + threadCount * 32
+    pending.store(initPriorityQueue[int]())

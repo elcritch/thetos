@@ -14,7 +14,7 @@ proc testFiles(): seq[string] =
 # against thetos/local.
 const containerTests = ["tests/ttriemap.nim", "tests/ttriemultimap.nim", "tests/ttrieset.nim",
   "tests/ttrievec.nim", "tests/tflexvec.nim", "tests/tflexdeque.nim", "tests/tbox.nim",
-  "tests/timmstr.nim", "tests/tflexstr.nim"]
+  "tests/timmstr.nim", "tests/tflexstr.nim", "tests/tpriorityqueue.nim"]
 const threadsOffTests = @containerTests & "tests/tjsonutils.nim"
 
 task test, "run unit tests":

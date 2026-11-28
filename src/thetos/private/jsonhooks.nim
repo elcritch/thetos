@@ -58,9 +58,8 @@ proc jsonTo*[T](node: JsonValue, target: typedesc[T], opt = Joptions()): T =
 type
   JsonSequence[T] =
     TrieVec[T] | FlexVec[T] | FlexDeque[T] | TrieSet[T] | local.TrieVec[T] |
-    local.FlexVec[T] | local.FlexDeque[T] | local.TrieSet[T] | HashSet[T] | OrderedSet[
-      T
-    ]
+    local.FlexVec[T] | local.FlexDeque[T] | local.TrieSet[T] | PriorityQueue[T] |
+    local.PriorityQueue[T] | HashSet[T] | OrderedSet[T]
   JsonMap[K, V] = TrieMap[K, V] | local.TrieMap[K, V] | Table[K, V] | OrderedTable[K, V]
   JsonStringKey = string | ImmStr | FlexStr | local.ImmStr | local.FlexStr
 
@@ -90,12 +89,19 @@ proc toJsonHook*[T](value: JsonSequence[T], opt = initToJsonOptions()): JsonNode
 
 proc fromJsonHook*[T](value: var JsonSequence[T], node: JsonNode, opt = Joptions()) =
   var decoded: typeof(value)
-  for item in node.items:
-    let element = jsonTo(item, T, opt)
-    when value is TrieSet[T] | local.TrieSet[T] | HashSet[T] | OrderedSet[T]:
-      decoded.incl(element)
-    else:
-      decoded.add(element)
+  when value is PriorityQueue[T] | local.PriorityQueue[T]:
+    requireKind(node.kind, JArray)
+    # An encoded queue is already in removal order. A prepended minimum
+    # wins a tie, so reverse insertion preserves its order among equal priorities.
+    for i in countdown(node.len - 1, 0):
+      decoded.push(jsonTo(node[i], T, opt))
+  else:
+    for item in node.items:
+      let element = jsonTo(item, T, opt)
+      when value is TrieSet[T] | local.TrieSet[T] | HashSet[T] | OrderedSet[T]:
+        decoded.incl(element)
+      else:
+        decoded.add(element)
   value = decoded
 
 proc toJsonHook*[K, V](value: JsonMap[K, V], opt = initToJsonOptions()): JsonNode =

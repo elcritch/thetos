@@ -17,6 +17,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | `TrieMap[K, V]` | `immer::map`               | CHAMP hash trie, 32-way, 64-bit hashes      |
 | `TrieMultiMap[K, V]` | (no equivalent)       | Packed leaf or RRB tree of grouped values   |
 | `TrieSet[T]`    | `immer::set`               | CHAMP hash trie                             |
+| `PriorityQueue[T]` | (no equivalent)         | Weight-biased leftist min-heap              |
 | `TrieVec[T]`    | `immer::vector`            | 32-way radix-balanced tree with tail        |
 | `FlexVec[T]`    | `immer::flex_vector`       | relaxed radix-balanced (RRB) tree with tail |
 | `FlexDeque[T]`  | (no equivalent)            | `FlexVec` with a head buffer too            |
@@ -43,7 +44,7 @@ assert w[0] == 1              # `w` still sees the old element
 
 `import thetos` brings in every container. Each one also has its own
 module (`thetos/triemap`, `thetos/triemultimap`, `thetos/trieset`, `thetos/trievec`,
-`thetos/flexvec`, `thetos/box`, `thetos/atom`, `thetos/immstr`,
+`thetos/flexvec`, `thetos/priorityqueue`, `thetos/box`, `thetos/atom`, `thetos/immstr`,
 `thetos/flexstr`). Thread-local variants with
 non-atomic reference counts live in `thetos/local`; see
 [Thread-local containers](#thread-local-containers).
@@ -203,6 +204,34 @@ assert removed.len == 2 and 1 in removed and 2 in removed
 
 API: `initTrieSet`, `toTrieSet`, `len`, `contains`/`in`, `incl`, `excl`,
 `insert`, `erase`, `items`, `diff`, `+`, `*`, `-`, `<=`, `==`, `hash`, `$`.
+
+## PriorityQueue
+
+`PriorityQueue[T]` orders items by `<`. `peek` borrows the minimum in O(1).
+`push` and `pop` change a queue variable in O(log n), and `insert` and
+`popMin` return new versions. `peek`, `pop`, and `popMin` raise
+`IndexDefect` on an empty queue. `get` returns an `Option`, and
+`getOrDefault` accepts a fallback.
+
+```nim
+import thetos/priorityqueue
+
+var deadlines = toPriorityQueue([12, 4, 9])
+let saved = deadlines
+deadlines.push(3)
+assert deadlines.pop() == 3 and saved.peek == 4
+
+let schedule = saved.meld(toPriorityQueue([4, 6]))
+assert schedule.len == 5 and schedule.peek == 4
+assert schedule.popMin().peek == 4
+```
+
+Melding queues of sizes n and m takes O(log(n + 1) + log(m + 1)).
+It shares untouched subtrees and keeps every occurrence from both inputs.
+`q.meld(q)` doubles each occurrence. Iteration yields a snapshot in
+removal order and takes O(n log n) in total. Equal priorities can come
+out in any order. Include a sequence number in the comparison key when
+ties need a stable order. Equality and hashing use removal order.
 
 ## TrieVec
 
@@ -431,6 +460,7 @@ case discriminators require a custom decoder.
 |---|---|
 | `ImmStr`, `FlexStr` | String |
 | `TrieVec`, `FlexVec`, `FlexDeque`, `TrieSet` | Array. Set order is unspecified. |
+| `PriorityQueue` | Array in removal order, including duplicates. |
 | `TrieMap` with `string`, `ImmStr`, or `FlexStr` keys | Object |
 | `TrieMap` with other key types | Array of `[key, value]` pairs |
 | `TrieMultiMap` | Array of `[key, value]` pairs preserving duplicates. |
@@ -614,7 +644,7 @@ API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 Atomic reference counts cost a little on every copy and update. For values
 that never leave one thread, `thetos/local` has the same containers with
 plain counts: `local.TrieMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.TrieVec`,
-`local.FlexVec` and `local.Box`. They are built from the same source and
+`local.FlexVec`, `local.PriorityQueue`, and `local.Box`. They are built from the same source and
 have the same API, but they are distinct types, so a program can use both
 kinds side by side.
 

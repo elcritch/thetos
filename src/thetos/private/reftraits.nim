@@ -10,7 +10,7 @@
 ## their private node types to find those elements through type aliases.
 
 import std/macros
-import ../[box, flexvec, immstr, local, triemap, trieset, trievec]
+import ../[box, flexvec, immstr, local, priorityqueue, triemap, trieset, trievec]
 
 type
   Finding = enum
@@ -24,6 +24,7 @@ type
       v: trievec.TrieVec[int],
       f: flexvec.FlexVec[int],
       b: box.Box[int],
+      q: priorityqueue.PriorityQueue[int],
       i: immstr.ImmStr,
     ]
 
@@ -34,6 +35,7 @@ type
       v: local.TrieVec[int],
       f: local.FlexVec[int],
       b: local.Box[int],
+      q: local.PriorityQueue[int],
       i: local.ImmStr,
     ]
 
