@@ -17,6 +17,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | `TrieMap[K, V]` | `immer::map`               | CHAMP hash trie, 32-way, 64-bit hashes      |
 | `TrieMultiMap[K, V]` | (no equivalent)       | Packed leaf or RRB tree of grouped values   |
 | `TrieSet[T]`    | `immer::set`               | CHAMP hash trie                             |
+| `SortedMap[K, V]`, `SortedSet[T]` | (no equivalent) | Comparison-ordered AVL tree |
 | `TrieVec[T]`    | `immer::vector`            | 32-way radix-balanced tree with tail        |
 | `FlexVec[T]`    | `immer::flex_vector`       | relaxed radix-balanced (RRB) tree with tail |
 | `FlexDeque[T]`  | (no equivalent)            | `FlexVec` with a head buffer too            |
@@ -42,9 +43,9 @@ assert w[0] == 1              # `w` still sees the old element
 ```
 
 `import thetos` brings in every container. Each one also has its own
-module (`thetos/triemap`, `thetos/triemultimap`, `thetos/trieset`, `thetos/trievec`,
-`thetos/flexvec`, `thetos/box`, `thetos/atom`, `thetos/immstr`,
-`thetos/flexstr`). Thread-local variants with
+module (`thetos/triemap`, `thetos/triemultimap`, `thetos/trieset`,
+`thetos/sortedmap`, `thetos/sortedset`, `thetos/trievec`, `thetos/flexvec`,
+`thetos/box`, `thetos/atom`, `thetos/immstr`, `thetos/flexstr`). Thread-local variants with
 non-atomic reference counts live in `thetos/local`; see
 [Thread-local containers](#thread-local-containers).
 
@@ -59,11 +60,9 @@ The API has two styles that share one implementation:
   `insert`, `pushBack`, `popBack`, `take`. They take the receiver as
   `sink`, so the receiver is reused at its last use.
 
-When a node's reference count is 1, the caller provably holds the only
-reference, so it is edited in place instead of copied. This gives immer's
-transient and rvalue optimizations automatically: filling a map in a loop
-with `[]=` (or `m = m.put(...)`) costs about the same as a mutable table.
-Once a version is shared, its nodes are path-copied.
+The hash tries and vectors can edit a node in place when its reference count
+is 1. Filling a `TrieMap` in a loop with `[]=` (or `m = m.put(...)`) then
+costs about the same as filling a mutable table. Shared nodes are path-copied.
 
 Lookups that can fail have non-raising versions: `get` returns an
 `Option` and `getOrDefault` a fallback value, for map keys
@@ -203,6 +202,40 @@ assert removed.len == 2 and 1 in removed and 2 in removed
 
 API: `initTrieSet`, `toTrieSet`, `len`, `contains`/`in`, `incl`, `excl`,
 `insert`, `erase`, `items`, `diff`, `+`, `*`, `-`, `<=`, `==`, `hash`, `$`.
+
+## SortedMap and SortedSet
+
+Use `SortedMap[K, V]` and `SortedSet[T]` to visit keys in ascending order
+or scan a window of keys. The key type supplies a strict weak order through
+`<`. Two keys are equivalent if neither compares smaller than the other.
+Both containers keep the first representative. Assigning an equivalent
+key to a map replaces its value.
+
+```nim
+import std/options
+import thetos
+
+var events = toSortedMap({30: "lunch", 10: "breakfast"})
+let morning = events.put(20, "coffee")
+assert events.len == 2 and morning.lowerBound(15).get.key == 20
+var window: seq[string]
+for time, event in morning.pairsBetween(10, 20):
+  window.add(event)
+assert window == @["breakfast", "coffee"]
+
+let days = toSortedSet([5, 1, 3, 1])
+assert days.len == 3 and days.lowerBound(2).get == 3
+```
+
+Both types share an AVL implementation. Copying a snapshot is O(1).
+Lookup, insertion, and deletion take O(log n) tree operations. An edit
+copies its search path and shares untouched subtrees. `lowerBound`
+returns the first entry at or above the probe, or `none` past the end.
+`pairsBetween(low, high)` and `itemsBetween(low, high)` include both
+endpoints and take O(log n + k) for k results. Iterators hold a snapshot.
+Map `[]` returns the stored value by copy and raises `KeyError` on a miss.
+When hashing a sorted collection, its order-equivalent keys must have
+equal hashes.
 
 ## TrieVec
 
@@ -431,8 +464,9 @@ case discriminators require a custom decoder.
 |---|---|
 | `ImmStr`, `FlexStr` | String |
 | `TrieVec`, `FlexVec`, `FlexDeque`, `TrieSet` | Array. Set order is unspecified. |
-| `TrieMap` with `string`, `ImmStr`, or `FlexStr` keys | Object |
-| `TrieMap` with other key types | Array of `[key, value]` pairs |
+| `SortedSet` | Array in ascending order |
+| `TrieMap` or `SortedMap` with string-like keys (`string`, `ImmStr`, `FlexStr`) | Object |
+| `TrieMap` or `SortedMap` with other key types | Array of `[key, value]` pairs |
 | `TrieMultiMap` | Array of `[key, value]` pairs preserving duplicates. |
 | `Box` | `[]` when empty, `[value]` when populated |
 
@@ -613,7 +647,8 @@ API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 
 Atomic reference counts cost a little on every copy and update. For values
 that never leave one thread, `thetos/local` has the same containers with
-plain counts: `local.TrieMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.TrieVec`,
+plain counts: `local.TrieMap`, `local.TrieMultiMap`, `local.TrieSet`, `local.SortedMap`,
+`local.SortedSet`, `local.TrieVec`,
 `local.FlexVec` and `local.Box`. They are built from the same source and
 have the same API, but they are distinct types, so a program can use both
 kinds side by side.
