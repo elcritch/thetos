@@ -23,6 +23,7 @@ runnableExamples:
   assert "two" notin a
 
 import std/[bitops, hashes, options]
+import ./immstr
 import ./private/core
 export DiffKind
 

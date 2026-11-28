@@ -154,6 +154,47 @@ suite "FlexVec":
     check u.len == 400 and u[399] == 99
     discard u.checkInvariants()
 
+  test "splice replaces a range and accepts its own source as a replacement":
+    checkNoLeaks:
+      let source = rangeVec(0, 3000).pushFront(-1)
+      let replacement = rangeVec(1000, 1150)
+      let empty = initFlexVec[int]()
+      let model = toSeq(source)
+      let result = source.splice(1031, 370, replacement)
+      check result.agrees(model[0 ..< 1031] & toSeq(replacement) & model[1401 .. ^1])
+      check unsafeAddr(result[100]) == unsafeAddr(source[100])
+      check unsafeAddr(result[^100]) == unsafeAddr(source[^100])
+      check source.splice(0, source.len, empty).len == 0
+      check source.splice(0, source.len, replacement) == replacement
+      check source.splice(0, 0, replacement) == replacement & source
+      check source.splice(source.len, 0, replacement) == source & replacement
+      check source.splice(4, 0, empty) == source
+      check source.splice(4, 2, source).agrees(model[0 ..< 4] & model & model[6 .. ^1])
+      check empty.splice(0, 0, replacement) == replacement
+      expect IndexDefect:
+        discard source.splice(source.len + 1, 0, empty)
+      expect IndexDefect:
+        discard source.splice(source.len, 1, empty)
+      expect IndexDefect:
+        discard source.splice(1, high(int), empty)
+      check source.agrees(model) and replacement.len == 150
+
+  when testDeque:
+    test "popFirst drains the head, tree and tail in FIFO order":
+      checkNoLeaks:
+        var q = rangeVec(0, 1200)
+        for i in 1 .. 65:
+          q = q.pushFront(-i)
+        let snapshot = q
+        for i in -65 ..< 1200:
+          check q.popFirst() == i
+          if i mod 32 == 0:
+            discard q.checkInvariants()
+        check q.len == 0
+        expect IndexDefect:
+          discard q.popFirst()
+        check snapshot.first == -65 and snapshot.last == 1199
+
   test "equality across trees with different leaf boundaries":
     var r = initRand(11)
     proc pieces(n: int, r: var Rand): FlexVec[int] =
@@ -349,6 +390,8 @@ suite "FlexVec":
         full.add(2)
       expect OverflowDefect:
         discard full.pushBack(2)
+      expect OverflowDefect:
+        discard full.splice(0, 0, toFlexVec([2]))
       check full.len == high(int)
       check full.last == 1
       var almostFull = full.take(high(int) - 1)
@@ -534,9 +577,21 @@ suite "FlexVec exception safety":
       expectCopyFailure(1):
         discard source.erase(1)
       expectCopyFailure(1):
+        discard source.splice(1, 3, source)
+      expectCopyFailure(1):
         discard toFlexVec(trie)
       check source.len == 35
       check trie.len == 3
+
+  when testDeque:
+    test "a failed popFirst leaves a shared deque and its front intact":
+      checkNoLeaks:
+        var q = fallible(40).pushFront(fallibleValue(-1)).pushFront(fallibleValue(-2))
+        let before = q
+        expectCopyFailure(0):
+          discard q.popFirst()
+        check q == before and q.len == 42
+        check q.popFirst() == fallibleValue(-2) and before.first == fallibleValue(-2)
 
   test "failing copies leave vectors unchanged and leak nothing":
     checkNoLeaks:
@@ -640,6 +695,15 @@ when not testDeque:
         var emptyDeque: FlexDeque[int]
         emptyDeque.add(v)
         check emptyDeque == v
+
+    test "splice keeps the receiver type with mixed replacements":
+      let v = rangeVec(0, 150)
+      let d = toFlexDeque([5, 6]).pushFront(4)
+      let vd = v.splice(20, 50, d)
+      let dv = d.splice(1, 1, v)
+      check vd is FlexVec[int] and dv is FlexDeque[int]
+      check vd == v.take(20) & d & v.drop(70)
+      check dv == d.take(1) & v & d.drop(2)
 
 proc `==`(a, b: byte): bool =
   ord(a) + 2 == ord(b)

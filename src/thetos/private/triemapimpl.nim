@@ -45,7 +45,7 @@ proc initTrieMap*[K, V](): TrieMap[K, V] =
 proc len*[K, V](m: TrieMap[K, V]): int {.inline.} =
   m.size
 
-proc findEntry[K, V](m: TrieMap[K, V], key: K): ptr MapEntry[K, V] {.inline.} =
+proc findEntry[K, V, Q](m: TrieMap[K, V], key: Q): ptr MapEntry[K, V] {.inline.} =
   champFind(m.root, key, keyHash(key))
 
 proc contains*[K, V](m: TrieMap[K, V], key: K): bool =
@@ -54,12 +54,25 @@ proc contains*[K, V](m: TrieMap[K, V], key: K): bool =
 proc hasKey*[K, V](m: TrieMap[K, V], key: K): bool =
   m.findEntry(key) != nil
 
-proc `[]`*[K, V](m: TrieMap[K, V], key: K): lent V {.inline.} =
-  ## Returns the value for `key`. Raises `KeyError` if it is missing.
+proc contains*[V](m: TrieMap[ImmStr, V], key: string): bool =
+  ## Probes an immutable-string key with the bytes of a Nim string.
+  m.findEntry(key) != nil
+
+proc hasKey*[V](m: TrieMap[ImmStr, V], key: string): bool =
+  m.contains(key)
+
+proc readValue[K, V, Q](m: TrieMap[K, V], key: Q): lent V {.inline.} =
   let e = m.findEntry(key)
   if e == nil:
     raiseKeyError(key)
   e.value
+
+proc `[]`*[K, V](m: TrieMap[K, V], key: K): lent V {.inline.} =
+  ## Returns the value for `key`. Raises `KeyError` if it is missing.
+  m.readValue(key)
+
+proc `[]`*[V](m: TrieMap[ImmStr, V], key: string): lent V {.inline.} =
+  m.readValue(key)
 
 proc findWritableValue[K, V, Q](m: var TrieMap[K, V], key: Q): ptr V =
   # The caller must finish writing before it copies or modifies the map again.
@@ -67,21 +80,33 @@ proc findWritableValue[K, V, Q](m: var TrieMap[K, V], key: Q): ptr V =
   if entry != nil:
     result = addr entry.value
 
-proc getOrDefault*[K, V](m: TrieMap[K, V], key: K, def: V = default(V)): V =
+proc valueOrDefault[K, V, Q](m: TrieMap[K, V], key: Q, def: V): V {.inline.} =
   let e = m.findEntry(key)
   if e == nil: def else: e.value
 
-proc get*[K, V](m: TrieMap[K, V], key: K): Option[V] =
+proc getOrDefault*[K, V](m: TrieMap[K, V], key: K, def: V = default(V)): V =
+  m.valueOrDefault(key, def)
+
+proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: string, def: V = default(V)): V =
+  m.valueOrDefault(key, def)
+
+proc valueOption[K, V, Q](m: TrieMap[K, V], key: Q): Option[V] {.inline.} =
   let e = m.findEntry(key)
   if e == nil:
     none(V)
   else:
     option(ownedCopy(e.value))
 
+proc get*[K, V](m: TrieMap[K, V], key: K): Option[V] =
+  m.valueOption(key)
+
+proc get*[V](m: TrieMap[ImmStr, V], key: string): Option[V] =
+  m.valueOption(key)
+
 proc `[]=`*[K, V](m: var TrieMap[K, V], key: K, value: sink V) =
   ## Sets `key` in this map value only; other copies are not affected.
   let h = keyHash(key)
-  if champInsert(m.root, 0, h, MapEntry[K, V](key: key, value: value)):
+  if champInsert(m.root, 0, h, MapEntry[K, V](key: ownedCopy(key), value: value)):
     inc m.size
 
 proc del*[K, V](m: var TrieMap[K, V], key: K) =
@@ -100,6 +125,18 @@ proc erase*[K, V](m: sink TrieMap[K, V], key: K): TrieMap[K, V] =
   ## Returns a map without `key`.
   result = m
   result.del(key)
+
+proc merge*[K, V](a, b: TrieMap[K, V]): TrieMap[K, V] =
+  ## Returns the union of both maps. Where keys match, uses the entry from
+  ## `b`. Shares whole branches that occur on just one side or in both inputs.
+  result.root =
+    mergeChamp(a.root, b.root, a.size, b.size, false, KeepRight(), result.size)
+
+proc mergeWith*[K, V, F](a, b: TrieMap[K, V], combine: F): TrieMap[K, V] =
+  ## Returns the union of both maps. Each shared key keeps its representative
+  ## from `b` and receives `combine(leftValue, rightValue)` exactly once,
+  ## even when the two maps share that node. Callback order is unspecified.
+  result.root = mergeChamp(a.root, b.root, a.size, b.size, false, combine, result.size)
 
 proc update*[K, V, F](m: sink TrieMap[K, V], key: K, f: F): TrieMap[K, V] =
   ## Returns a map where `key` maps to `f(old)`; `old` is `default(V)` when

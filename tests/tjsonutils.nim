@@ -32,6 +32,16 @@ proc fromJsonHook(value: var Label, node: JsonNode, opt: Joptions) =
   value = Label(s[6 .. ^1])
 
 suite "Persistent JsonValue":
+  test "plain string member reads allocate no temporary key":
+    let node = initJsonObject({"with\0nul": toJson(7)})
+    let before = allocCount()
+    check node.hasKey("with\0nul") and not node.hasKey("with")
+    check node["with\0nul"].getInt == 7
+    check node.get("with\0nul").get.getInt == 7 and node.get("absent").isNone
+    expect KeyError:
+      discard node["absent"]
+    check allocCount() == before
+
   test "reads JSON kinds, nested members and escaped text":
     let value =
       parseJsonValue("""{"items":[null,true,-2,1.5,"a\u0000🌍"],"text":""}""")
@@ -278,6 +288,21 @@ suite "JSON conversion hooks":
     check parseJsonValue("""[[2,"two"],[2,"second"]]""").jsonTo(typeof(indexed))[2] ==
       "second"
 
+  test "sorted collections round trip through typed JSON conversion":
+    let times = toSortedMap([(20, "later"), (10, "early")])
+    let names = local.toSortedMap([("b", 2), ("a", 1)])
+    let ids = toSortedSet([5, 2, 3])
+    let localIds = local.toSortedSet([5, 2, 3])
+    check $persistent.toJson(times) == """[[10,"early"],[20,"later"]]"""
+    check persistent.toJson(times).jsonTo(typeof(times)) == times
+    let namesNode = persistent.toJson(names)
+    check namesNode == parseJsonValue("""{"a":1,"b":2}""")
+    check persistent.toJson(namesNode.jsonTo(typeof(names))) == namesNode
+    check $persistent.toJson(ids) == "[2,3,5]"
+    check persistent.toJson(ids).jsonTo(typeof(ids)) == ids
+    check persistent.toJson(persistent.toJson(localIds).jsonTo(typeof(localIds))) ==
+      persistent.toJson(ids)
+
   test "empty and full boxes round trip even when the contents are null":
     let full = box(none(int))
     let empty = default(Box[Option[int]])
@@ -287,6 +312,14 @@ suite "JSON conversion hooks":
     check persistent.toJson(empty).jsonTo(typeof(empty)).isEmpty
     expect ValueError:
       discard parseJsonValue("[1,2]").jsonTo(Box[int])
+
+  test "ordered maps round trip string keys in insertion order":
+    let m = toOrderedMap({"z": 1, "a": 2}).put("z", 3)
+    let expected = parseJsonValue("""[["z",3],["a",2]]""")
+    check persistent.toJson(m) == expected and expected.jsonTo(typeof(m)) == m
+    let localMap = local.toOrderedMap({"z": 3, "a": 2})
+    check persistent.toJson(localMap) == expected
+    check local.`==`(expected.jsonTo(typeof(localMap)), localMap)
 
   test "local containers use the same wire format":
     let original = (
@@ -365,6 +398,26 @@ suite "Persistent JSON builders":
   test "multimaps preserve duplicate values":
     let m = toTrieMultiMap([("x", 1), ("x", 2), ("x", 1)])
     check toJson(m).jsonTo(typeof(m)) == m
+
+  test "bags round trip distinct counts and validate input before replacing a bag":
+    var bag = initTrieBag[string]()
+    bag.add("x", high(int))
+    let node = persistent.toJson(bag)
+    check node.len == 1 and node[0][1].getInt == high(int)
+    check node.jsonTo(typeof(bag)) == bag
+    let counts = parseJsonValue("""[["x",2],["x",3]]""")
+    check counts.jsonTo(TrieBag[string]).count("x") == 5
+    check persistent.toJson(counts.jsonTo(local.TrieBag[string])) ==
+      parseJsonValue("""[["x",5]]""")
+    for text in [
+      """[["x",0]]""",
+      """[["x",-1]]""",
+      """[["x",2],["bad"]]""",
+      "[[\"x\"," & $high(int) & "],[\"y\",1]]",
+    ]:
+      expect ValueError:
+        persistent.fromJson(bag, parseJsonValue(text))
+      check bag.len == high(int) and bag.count("x") == high(int)
 
 type Failable = distinct int
 proc toJsonHook(value: Failable): JsonNode =

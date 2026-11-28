@@ -131,7 +131,9 @@ proc replaceSlot[E](slot: var ChampPtr[E], fresh: ChampPtr[E], stolen: bool) =
     release(slot)
   slot = fresh
 
-template findInChamp(root, needle, h: untyped, writable: static bool): untyped =
+template findInChamp(
+    root, needle, h, startShift: untyped, writable: static bool
+): untyped =
   mixin `==`
   var n = root
   when writable:
@@ -143,7 +145,7 @@ template findInChamp(root, needle, h: untyped, writable: static bool): untyped =
     else:
       return addr n.entryArr[i]
 
-  var shift = 0
+  var shift = startShift
   while n != nil:
     if shift >= hashBits:
       for i in 0 ..< int(n.nentries):
@@ -169,11 +171,13 @@ template findInChamp(root, needle, h: untyped, writable: static bool): untyped =
       return nil
   return nil
 
-proc champFind[E, K](root: ChampPtr[E], key: K, h: uint64): ptr E {.inline.} =
-  findInChamp(root, key, h, false)
+proc champFind[E, K](
+    root: ChampPtr[E], key: K, h: uint64, shift = 0
+): ptr E {.inline.} =
+  findInChamp(root, key, h, shift, false)
 
 proc champFindOwned[E, K](root: var ChampPtr[E], key: K, h: uint64): ptr E =
-  findInChamp(root, key, h, true)
+  findInChamp(root, key, h, 0, true)
 
 proc mergeTwo[E](
     a: sink E, ha: uint64, b: sink E, hb: uint64, shift: int
@@ -519,3 +523,5 @@ proc champDepth[E](root: ChampPtr[E]): int =
   result = 1
   for i in 0 ..< int(root.nchildren):
     result = max(result, 1 + champDepth(root.childArr[i]))
+
+include ./champmergeimpl

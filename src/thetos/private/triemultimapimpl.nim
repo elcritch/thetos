@@ -192,19 +192,19 @@ proc deleteRange[K, V](m: var TrieMultiMap[K, V], run: MultiRun, first, past: in
       m.small = move(fresh)
       reset(m.tree)
   else:
-    var left = m.tree[].entries.take(first)
-    resetOnError(left):
-      var after = past
+    var replacement: FlexVec[MultiEntry[K, V]]
+    resetOnError(replacement):
+      # Removing the first value in a surviving run gives its header to
+      # the next value as part of the same splice.
       if promote:
         var entry = MultiEntry[K, V](head: m.tree[].entries[first].head)
         resetOnError(entry):
           entry.value = m.tree[].entries[past].value
-          left.add(move(entry))
-        inc after
-      let right = m.tree[].entries.drop(after)
-      left.add(right)
+          replacement.add(move(entry))
+      var entries =
+        m.tree[].entries.splice(first, past - first + ord(promote), replacement)
       let t = addr writableBox(m.tree)
-      t.entries = move(left)
+      t.entries = move(entries)
       if dropKey:
         dec t.distinctKeys
 

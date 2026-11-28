@@ -57,10 +57,16 @@ proc jsonTo*[T](node: JsonValue, target: typedesc[T], opt = Joptions()): T =
 
 type
   JsonSequence[T] =
-    TrieVec[T] | FlexVec[T] | FlexDeque[T] | TrieSet[T] | local.TrieVec[T] |
-    local.FlexVec[T] | local.FlexDeque[T] | local.TrieSet[T] | PriorityQueue[T] |
-    local.PriorityQueue[T] | HashSet[T] | OrderedSet[T]
-  JsonMap[K, V] = TrieMap[K, V] | local.TrieMap[K, V] | Table[K, V] | OrderedTable[K, V]
+    TrieVec[T] | FlexVec[T] | FlexDeque[T] | TrieSet[T] | SortedSet[T] |
+    local.SortedSet[T] | local.TrieVec[T] | local.FlexVec[T] | local.FlexDeque[T] |
+    local.TrieSet[T] | PriorityQueue[T] | local.PriorityQueue[T] | HashSet[T] |
+    OrderedSet[T]
+  JsonMap[K, V] =
+    TrieMap[K, V] | local.TrieMap[K, V] | SortedMap[K, V] | local.SortedMap[K, V] |
+    Table[K, V] | OrderedTable[K, V]
+  JsonPairMap[K, V] =
+    OrderedMap[K, V] | local.OrderedMap[K, V] | TrieMultiMap[K, V] |
+    local.TrieMultiMap[K, V]
   JsonStringKey = string | ImmStr | FlexStr | local.ImmStr | local.FlexStr
 
 proc toJsonHook*(value: ImmStr | FlexStr | local.ImmStr | local.FlexStr): JsonNode =
@@ -98,7 +104,9 @@ proc fromJsonHook*[T](value: var JsonSequence[T], node: JsonNode, opt = Joptions
   else:
     for item in node.items:
       let element = jsonTo(item, T, opt)
-      when value is TrieSet[T] | local.TrieSet[T] | HashSet[T] | OrderedSet[T]:
+      when value is
+          TrieSet[T] | local.TrieSet[T] | SortedSet[T] | local.SortedSet[T] | HashSet[T] |
+          OrderedSet[T]:
         decoded.incl(element)
       else:
         decoded.add(element)
@@ -125,22 +133,39 @@ proc fromJsonHook*[K, V](value: var JsonMap[K, V], node: JsonNode, opt = Joption
       decoded[key] = item
   value = decoded
 
-proc toJsonHook*[K, V](
-    value: TrieMultiMap[K, V] | local.TrieMultiMap[K, V], opt = initToJsonOptions()
-): JsonNode =
+proc toJsonHook*[K, V](value: JsonPairMap[K, V], opt = initToJsonOptions()): JsonNode =
   result = newJArray()
   for key, item in pairs(value):
     result.add(toJson((key, item), opt))
 
 proc fromJsonHook*[K, V](
-    value: var (TrieMultiMap[K, V] | local.TrieMultiMap[K, V]),
-    node: JsonNode,
-    opt = Joptions(),
+    value: var JsonPairMap[K, V], node: JsonNode, opt = Joptions()
 ) =
   var decoded: typeof(value)
   for pair in node.items:
     let (key, item) = jsonTo(pair, (K, V), opt)
-    decoded.add(key, item)
+    when value is OrderedMap[K, V] | local.OrderedMap[K, V]:
+      decoded[key] = item
+    else:
+      decoded.add(key, item)
+  value = decoded
+
+proc toJsonHook*[T](
+    value: TrieBag[T] | local.TrieBag[T], opt = initToJsonOptions()
+): JsonNode =
+  result = newJArray()
+  for item, count in pairs(value):
+    result.add(toJson((item, count), opt))
+
+proc fromJsonHook*[T](
+    value: var (TrieBag[T] | local.TrieBag[T]), node: JsonNode, opt = Joptions()
+) =
+  var decoded: typeof(value)
+  for pair in node.items:
+    let (item, count) = jsonTo(pair, (T, Positive), opt)
+    if count > high(int) - decoded.len:
+      raise newException(ValueError, "TrieBag length exceeds high(int)")
+    decoded.add(item, count)
   value = decoded
 
 proc toJsonHook*[T](value: Option[T], opt = initToJsonOptions()): JsonNode =
