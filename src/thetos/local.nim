@@ -3,8 +3,8 @@
 ##
 ## `local.TrieMap`, `local.OrderedMap`, `local.TrieMultiMap`, `local.TrieBag`,
 ## `local.TrieSet`, `local.SortedMap`, `local.SortedSet`, `local.TrieVec`,
-## `local.FlexVec` and `local.Box` have the same API and behavior as the containers in
-## `thetos`. Their reference counts use plain
+## `local.FlexVec`, `local.PriorityQueue` and `local.Box` have the same API
+## and behavior as the containers in `thetos`. Their reference counts use plain
 ## integer operations, which makes updates of shared versions faster (about
 ## 20% for maps and sets) but means a value must never be shared with, or
 ## sent to, another thread.
@@ -40,6 +40,7 @@ include ./private/champimpl
 include ./private/triemapimpl
 include ./private/triebagimpl
 include ./private/triesetimpl
+include ./private/priorityqueueimpl
 include ./private/trievecimpl
 include ./private/orderedmapimpl
 include ./private/boximpl

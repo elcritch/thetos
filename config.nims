@@ -17,6 +17,7 @@ const containerTests = [
   "tests/ttriebag.nim", "tests/ttrieset.nim", "tests/tsortedcollections.nim",
   "tests/ttrievec.nim", "tests/tflexvec.nim",
   "tests/tflexdeque.nim", "tests/tbox.nim", "tests/timmstr.nim", "tests/tflexstr.nim",
+  "tests/tpriorityqueue.nim",
 ]
 const threadsOffTests = @containerTests & "tests/tjsonutils.nim"
 

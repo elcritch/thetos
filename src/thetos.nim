@@ -8,6 +8,7 @@
 ## * `TrieSet[T] <thetos/trieset.html>`_: CHAMP hash set
 ## * `SortedMap[K, V] <thetos/sortedmap.html>`_ and
 ##   `SortedSet[T] <thetos/sortedset.html>`_: comparison-ordered AVL trees
+## * `PriorityQueue[T] <thetos/priorityqueue.html>`_: meldable min-priority queue
 ## * `TrieVec[T] <thetos/trievec.html>`_: radix-balanced vector
 ## * `FlexVec[T] <thetos/flexvec.html>`_: relaxed radix-balanced vector with
 ##   O(log n) concatenation and slicing, and `FlexDeque[T]`, the same with
@@ -34,8 +35,8 @@
 import
   thetos/[
     triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
-    flexvec, box, atom, immstr, flexstr,
+    flexvec, box, atom, immstr, flexstr, priorityqueue,
   ]
 export
   triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
-  flexvec, box, atom, immstr, flexstr
+  flexvec, box, atom, immstr, flexstr, priorityqueue
