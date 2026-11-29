@@ -222,3 +222,146 @@ when defined(posix):
       defer:
         child.close()
       check child.waitForExit() == 0
+elif defined(windows):
+  import std/[os, osproc, sequtils, strutils, tempfiles, unittest, winlean]
+  import thetos/trievec
+  import thetos/shm/vecsnapshot
+
+  const
+    header = "TV32\x01\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00"
+    fixture = header & "\x67\x45\x23\x01\xff\xff\xff\xff"
+    elements = [0x01234567'u32, high(uint32)]
+
+  if paramCount() == 2 and paramStr(1) == "--read-shared-vector":
+    let snapshot = openUint32SnapshotMapping(paramStr(2))
+    doAssert toSeq(snapshot) == @elements
+    quit(0)
+
+  suite "Windows uint32 vector snapshots":
+    test "file writer matches the byte fixture and retains a 64-bit file position":
+      let (file, path) = createTempFile("thetos-vec-", ".bin")
+      defer:
+        removeFile(path)
+      let snapshot = block:
+        defer:
+          close(file)
+        let handle = Handle(getOsFileHandle(file))
+        let position = int64(high(uint32))
+        file.setFilePos(position)
+        writeUint32Snapshot(handle, toTrieVec(elements))
+        check file.getFilePos() == position
+        expect ValueError:
+          writeUint32Snapshot(handle, initTrieVec[uint32]())
+        let opened = openUint32Snapshot(handle)
+        check file.getFilePos() == position
+        opened
+      check readFile(path) == fixture
+      check toSeq(snapshot) == @elements
+      expect IndexDefect:
+        discard snapshot[-1]
+
+    test "file reader rejects invalid headers and truncated payloads":
+      let (file, path) = createTempFile("thetos-vec-", ".bin")
+      close(file)
+      defer:
+        removeFile(path)
+      let invalid = [
+        "",
+        header[0 ..< 15],
+        "BAD!" & fixture[4 .. ^1],
+        "TV32\x02" & fixture[5 .. ^1],
+        header,
+        fixture[0 ..< fixture.high],
+        header[0 ..< 8] & repeat('\xff', 8),
+      ]
+      for bytes in invalid:
+        writeFile(path, bytes)
+        let reader = open(path)
+        defer:
+          close(reader)
+        expect ValueError:
+          discard openUint32Snapshot(Handle(getOsFileHandle(reader)))
+      expect OSError:
+        discard openUint32Snapshot(INVALID_HANDLE_VALUE)
+
+    test "a read-only file handle cannot publish a snapshot":
+      let (file, path) = createTempFile("thetos-vec-", ".bin")
+      close(file)
+      defer:
+        removeFile(path)
+      let reader = open(path)
+      defer:
+        close(reader)
+      reader.setFilePos(9)
+      expect OSError:
+        writeUint32Snapshot(Handle(getOsFileHandle(reader)), toTrieVec(elements))
+      check reader.getFilePos() == 9
+      check getFileSize(path) == 0
+
+    test "an unnamed mapping is read-only and the view owns its lifetime":
+      let handle = createUint32SnapshotMapping(toTrieVec(elements))
+      var snapshot = block:
+        defer:
+          check closeHandle(handle) != 0
+        check mapViewOfFileEx(handle, FILE_MAP_WRITE, 0, 0, 16, nil) == nil
+        openUint32SnapshotMapping(handle)
+      var seen = 0
+      for i, value in snapshot:
+        if i == 0:
+          snapshot = Uint32Snapshot()
+        check value == elements[i]
+        inc seen
+      check seen == elements.len
+
+    test "a pagefile-backed view must fit in the section":
+      let handle =
+        createFileMappingW(INVALID_HANDLE_VALUE, nil, PAGE_READWRITE, 0, 16, nil)
+      require handle != 0
+      defer:
+        discard closeHandle(handle)
+      let view = mapViewOfFileEx(handle, FILE_MAP_WRITE, 0, 0, 16, nil)
+      require view != nil
+      let oversized = header[0 ..< 8] & "\x00\x00\x01\x00\x00\x00\x00\x00"
+      copyMem(view, oversized.cstring, oversized.len)
+      require unmapViewOfFile(view) != 0
+      expect OSError:
+        discard openUint32SnapshotMapping(handle)
+
+    test "an empty pagefile-backed snapshot opens as an empty vector":
+      let handle = createUint32SnapshotMapping(initTrieVec[uint32]())
+      defer:
+        discard closeHandle(handle)
+      check toSeq(openUint32SnapshotMapping(handle)).len == 0
+
+    test "files and pagefile-backed mappings preserve values across pages":
+      var values = initTrieVec[uint32]()
+      for i in 0 ..< 8193:
+        values.add(0x80000000'u32 + uint32(i))
+      let (file, path) = createTempFile("thetos-vec-", ".bin")
+      defer:
+        close(file)
+        removeFile(path)
+      let fileHandle = Handle(getOsFileHandle(file))
+      writeUint32Snapshot(fileHandle, values)
+      let mapping = createUint32SnapshotMapping(values)
+      defer:
+        discard closeHandle(mapping)
+      let expected = toSeq(values)
+      check toSeq(openUint32Snapshot(fileHandle)) == expected
+      check toSeq(openUint32SnapshotMapping(mapping)) == expected
+
+    test "a separate process opens a named mapping read-only":
+      let name = "Local\\thetos-vec-" & $getCurrentProcessId()
+      let handle = createUint32SnapshotMapping(toTrieVec(elements), name)
+      defer:
+        discard closeHandle(handle)
+      expect OSError:
+        discard createUint32SnapshotMapping(initTrieVec[uint32](), name)
+      let child = startProcess(
+        getAppFilename(),
+        args = ["--read-shared-vector", name],
+        options = {poParentStreams},
+      )
+      defer:
+        child.close()
+      check child.waitForExit() == 0

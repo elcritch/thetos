@@ -62,3 +62,25 @@ jobs:
 
       - name: Run container tests against thetos/local
         run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tpriorityqueue -- $NIM_ARGS -d:thetosTestLocal
+
+  windows-snapshot:
+    name: Windows snapshots (amd64, arc)
+    runs-on: windows-2025
+    env:
+      NIM_VERSION: 2.2.12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nim
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP nim.zip
+          curl.exe -fsSL "https://nim-lang.org/download/nim-$($env:NIM_VERSION)_x64.zip" -o $archive
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP "nim-$($env:NIM_VERSION)\bin")
+
+      - name: Run Windows snapshot tests with MinGW
+        shell: pwsh
+        run: |
+          gcc --version
+          nim c -r --cc:gcc --skipParentCfg --threads:on --mm:arc -d:release tests/tvecsnapshot.nim

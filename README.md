@@ -811,55 +811,9 @@ automatically. Nothing in the API changes, and `Atom` still works.
 
 ## Shared memory
 
-On POSIX systems, the experimental `thetos/shm/vecsnapshot` API writes a
-`TrieVec[uint32]` into a dedicated file or shared-memory object. A reader can
-map the snapshot in O(1) time and read individual values by index. Writing
-takes O(n) time. The fixed-width uint32 encoding gives each element a byte
-offset independent of Nim's in-memory layout.
-
-```nim
-import std/[os, tempfiles]
-import thetos/trievec
-import thetos/shm/vecsnapshot
-
-let snapshot = block:
-  let (file, path) = createTempFile("thetos-", ".vec")
-  defer:
-    close(file)
-    removeFile(path)
-  let fd = getFileHandle(file)
-  writeUint32Snapshot(fd, toTrieVec([3'u32, 5, 8]))
-  openUint32Snapshot(fd)
-
-assert snapshot.len == 3 and snapshot[1] == 5
-```
-
-The producer needs exclusive access to a fresh, empty, read/write descriptor.
-For file-backed snapshots, the writer checks for writeback errors before returning.
-After `writeUint32Snapshot` returns successfully, it can pass the descriptor
-to another process over a Unix socket. The receiver calls
-`openUint32Snapshot` on its own descriptor. Both functions borrow the
-descriptor and preserve its file offset. The receiver can close it immediately
-after opening the view. Copies share the mapping and can pass between threads
-in that process. The last copy releases the mapping under ARC, ORC and atomicArc.
-
-Every holder must keep the backing bytes and size fixed from publication
-until all readers release their views. A read-only mapping still reflects
-writes through other descriptors. Truncating a regular backing file can
-cause a reader to receive `SIGBUS`. Use a new backing object for each
-version. Discard the destination if writing fails, since it may contain a
-partial snapshot.
-
-Version 1 stores four ASCII bytes `TV32`, a little-endian uint32 version
-(`1`), and a little-endian uint64 count. At byte 16, the payload begins with
-the first of exactly `count` consecutive little-endian uint32 values. Readers
-ignore extra backing bytes so page-rounded shared memory works. Opening checks
-the header, representable size and payload extent. Invalid data raises
-`ValueError`, system call failures raise `OSError`, and out-of-range
-indexing raises `IndexDefect`. Views support `len`, `[]`, `items` and `pairs`.
-
-The [shared roots design](docs/shared_roots.md) describes a proposed way to
-publish live updates and share unchanged subtrees across versions.
+The experimental `thetos/shm/vecsnapshot` API shares read-only `TrieVec[uint32]`
+snapshots across processes on POSIX and Windows. See the
+[shared memory guide](docs/shared_memory.md) for examples and usage details.
 
 ## Known limitations
 
