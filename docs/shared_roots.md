@@ -42,19 +42,27 @@ reply to a subscriber includes a pinned current generation, and subsequent
 notifications carry higher generation numbers. A slow subscriber may skip
 intermediate generations and request the latest manifest.
 
-1. A commit names its expected store and base generation. The writer checks
-   both before accepting an edit. A stale-base response includes the current
-   generation so the client can reread and retry. A generation counter that
-   would wrap ends that store identity.
+1. A commit names its expected store, base generation, and request ID. The
+   request ID combines a stable client identity with an increasing sequence
+   number. Each client saves its request before sending it and waits for an
+   outcome before sending another. After checking the store identity, the
+   writer checks the request ID before checking the base generation. A replay
+   of that client's latest committed request returns the generation where it
+   committed. The writer rejects older request numbers and reuse of a
+   committed request ID with a different edit or base. A stale-base response
+   includes the current generation so the client can reread and submit a new
+   request. A generation counter that would wrap ends that store identity.
 2. The writer builds fresh segments and the entire manifest privately. It
    finishes all writes, releases writable mappings, and arranges immutable
    backing for their lifetimes. Participants receiving writable capabilities
    must be trusted to honor this contract. Where the OS supports sealing, the
    writer can enforce it before transfer.
-3. Under the same writer lock, it installs the new manifest as current. This
-   replacement is the commit point. A request captures either the previous
-   manifest or its complete successor. Suspending or disconnecting a reader
-   during a transfer cannot hold the writer lock.
+3. Under the same writer lock, it installs the new manifest and records the
+   request's outcome with it. This replacement is the publication point. A
+   request captures either the previous manifest or its complete successor.
+   The disk-backed variant completes its durability steps before publishing.
+   Suspending or disconnecting a reader during a transfer cannot hold the
+   writer lock.
 4. The writer sends the manifest and the reachable segment descriptors using
    `SCM_RIGHTS`. Each framed transfer identifies the store, generation, and
    expected segment table. Descriptor batches must carry data bytes, stay
@@ -100,15 +108,27 @@ writer starts a fresh store, and clients explicitly accept its new identity.
 
 For a disk-backed service, one writer holds a process-released lock for the
 store directory. First sync finished segment files and their directory
-entries. Next write and sync a complete temporary manifest. Atomically rename
-it over `CURRENT` on the same filesystem and sync that directory before
-acknowledging the commit or notifying readers. The rename selects the new
-root, and the directory sync establishes the durability boundary on supported
-filesystems. On restart, validate `CURRENT` and its referenced segments before
-serving. Remove unreferenced temporary files and segments after accounting
-for every retained manifest. If the writer dies before acknowledgement, the
-client must read the recovered generation to resolve the outcome before
-retrying an edit.
+entries. Next write and sync a complete temporary manifest. Include each
+client's latest committed request number, the fingerprint of its base and
+edit, and the resulting generation in the manifest. Carry these records
+forward through later commits and compaction. Atomically rename the temporary
+manifest over `CURRENT` on the same filesystem and sync that directory before
+publishing or acknowledging the commit. The rename selects the new root, and
+the directory sync establishes the durability boundary on supported
+filesystems. If the directory sync fails after the rename, suspend commits
+and outcome replies until recovery establishes which manifest is durable.
+On restart, validate `CURRENT`, its request records and its referenced
+segments before serving. Remove unreferenced temporary files and segments
+after accounting for every retained manifest.
+
+If the reply is lost, the client reconnects to the same store and looks up
+the pending request ID. A matching record returns its committed generation
+even if later commits changed the roots. A request number newer than the
+client's recorded number, or an ID for a client with no record, has no
+committed outcome. The client may retry the original request with the same
+ID and base, or reread and submit a revised edit under a new ID if the base
+has advanced. An older request number is rejected because the store retains
+only the latest outcome per client.
 
 ## First implementation checks
 
@@ -117,5 +137,9 @@ edits and compaction, check that its values stay stable, and verify that a new
 reader sees both replacement roots together. Kill a reader during descriptor
 transfer and a writer before and after root publication. Restart the durable
 variant at each sync boundary and verify that every recovered manifest has
-all of its segments. Include malformed offsets, bounded transfer failures,
-and a long-lived reader at the configured storage limit.
+all of its segments. Drop the commit reply, commit another client's edit,
+restart, and verify that replay returns the original generation without
+applying the edit again. Check that a request interrupted before commit can
+be retried and that changed content under the same ID is rejected. Include
+malformed offsets, bounded transfer failures, and a long-lived reader at
+the configured storage limit.

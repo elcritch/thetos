@@ -1,6 +1,7 @@
 when defined(posix):
   import std/[os, oserrors, osproc, posix, sequtils, strutils, tempfiles, unittest]
-  import thetos/[trievec, vecsnapshot]
+  import thetos/trievec
+  import thetos/shm/vecsnapshot
 
   when compileOption("threads"):
     import std/[locks, typedthreads]
@@ -17,6 +18,35 @@ when defined(posix):
   const
     header = "TV32\x01\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00"
     fixture = header & "\x67\x45\x23\x01\xff\xff\xff\xff"
+
+  var RLIMIT_FSIZE {.importc, header: "<sys/resource.h>".}: cint
+
+  proc checkLimitedWrite(path: string) =
+    let fd = posix.open(path.cstring, O_RDWR)
+    doAssert fd >= 0
+    defer:
+      doAssert posix.close(fd) == 0
+    var limit: RLimit
+    doAssert getrlimit(RLIMIT_FSIZE, limit) == 0
+    limit.rlim_cur = 20 * 1024
+    doAssert setrlimit(RLIMIT_FSIZE, limit) == 0
+    discard signal(SIGXFSZ, SIG_IGN)
+    doAssert lseek(fd, 7, SEEK_SET) == 7
+
+    var values = initTrieVec[uint32]()
+    for i in 0 ..< 8193:
+      values.add(uint32(i))
+    try:
+      writeUint32Snapshot(fd, values)
+      doAssert false, "snapshot write exceeded the process file size limit"
+    except OSError as error:
+      doAssert error.errorCode == EFBIG
+    doAssert getFileSize(path) == 0
+    doAssert lseek(fd, 0, SEEK_CUR) == 7
+
+  if paramCount() == 2 and paramStr(1) == "--write-with-file-size-limit":
+    checkLimitedWrite(paramStr(2))
+    quit(0)
 
   # Re-exec this test binary so the reader has a fresh address space. The
   # inherited descriptor is its only reference to the unlinked shared object.
@@ -55,9 +85,12 @@ when defined(posix):
       raiseOSError(osLastError())
 
   suite "read-only uint32 vector snapshots":
-    test "writer matches the little-endian byte fixture and preserves the cursor":
+    test "append-mode writer matches the byte fixture and preserves the cursor":
       withTempFile(file, path):
-        let fd = getFileHandle(file)
+        let fd = posix.open(path.cstring, O_RDWR or O_APPEND)
+        require fd >= 0
+        defer:
+          discard posix.close(fd)
         check lseek(fd, 7, SEEK_SET) == 7
         writeUint32Snapshot(fd, toTrieVec([0x01234567'u32, high(uint32)]))
         check readFile(path) == fixture
@@ -65,6 +98,17 @@ when defined(posix):
         expect ValueError:
           writeUint32Snapshot(fd, initTrieVec[uint32]())
         check readFile(path) == fixture
+
+    test "a file size limit failure discards the partial file and preserves the cursor":
+      withTempFile(file, path):
+        let child = startProcess(
+          getAppFilename(),
+          args = ["--write-with-file-size-limit", path],
+          options = {poParentStreams},
+        )
+        defer:
+          child.close()
+        check child.waitForExit() == 0
 
     test "independent fixture maps read-only and survives closing its descriptor":
       var snapshot: Uint32Snapshot
