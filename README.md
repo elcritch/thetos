@@ -809,6 +809,12 @@ A program built with `--threads:off` cannot share values between threads
 at all, so the containers in `thetos` use plain counts there too,
 automatically. Nothing in the API changes, and `Atom` still works.
 
+## Shared memory
+
+The experimental `thetos/shm/vecsnapshot` API shares read-only `TrieVec[uint32]`
+snapshots across processes on POSIX and Windows. See the
+[shared memory guide](docs/shared_memory.md) for examples and usage details.
+
 ## Known limitations
 
 * If an element's `=copy` hook raises during `add(openArray)`, elements
