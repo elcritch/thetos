@@ -13,6 +13,7 @@
 - Run every memory manager (arc, orc, atomicArc): `nim testAll`.
 - Run container tests with `--threads:off` (plain refcounts): `nim testThreadsOff`.
 - Run container tests against `thetos/local`: `nim testLocal`.
+- Use MinGW (`--cc:gcc`) for Windows builds and CI. Skip MSVC (`--cc:vcc`).
 
 ## Coding Style & Naming
 - Indentation: 2 spaces; no tabs.

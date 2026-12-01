@@ -741,12 +741,12 @@ API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 
 ## SpinLock
 
-Import `thetos/spinlock` to guard very short critical sections within one
+Import `thetos/locks/spinlock` to guard very short critical sections within one
 process. A default `SpinLock` starts unlocked. Keep it at a stable address
 once shared, and acquire and release it on the same thread.
 
 ```nim
-import thetos/spinlock
+import thetos/locks/spinlock
 
 var lock: SpinLock
 var pending: int
@@ -761,6 +761,23 @@ is non-reentrant. Use `std/locks.Lock` for sections that may block or run long
 enough to keep other threads spinning.
 
 API: `tryAcquire`, `acquire`, `release`, `withLock`.
+
+## AdaptiveLock
+
+Import `thetos/locks/adaptivelock` when you need many small locks and want waiting
+threads to sleep under sustained contention. Each `AdaptiveLock` occupies
+one byte. An uncontended acquire uses one compare-and-swap. A contending
+thread spins briefly before joining a shared wait queue keyed by the lock's
+address. Release makes the lock available and wakes one queued waiter.
+Acquisition order is unspecified.
+
+A default `AdaptiveLock` starts unlocked. Keep it at a stable address once
+shared, and acquire and release it on the same thread. It is non-reentrant
+and uses the same `tryAcquire`, `acquire`, `release`, and `withLock` API as
+`SpinLock`. The two modules can be imported together.
+
+The compact representation and address-based queues follow the design of
+[WebKit's WTF::Lock](https://webkit.org/blog/6161/locking-in-webkit/).
 
 ## Thread-safety contract
 

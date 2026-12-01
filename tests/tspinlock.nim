@@ -1,5 +1,5 @@
 import std/unittest
-import thetos/spinlock
+import thetos/locks/spinlock
 
 when compileOption("threads"):
   import std/typedthreads
