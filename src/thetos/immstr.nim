@@ -20,8 +20,11 @@ runnableExamples:
   assert c.startsWith("hello") and c.find("wörld") == 7
   assert $c[7 .. ^1] == "wörld"
 
-import std/[atomics, hashes, unicode]
-import ./private/core
+when defined(nimony):
+  {.feature: "lenientnils".}
+
+import std/[hashes, unicode]
+import ./private/[atomicops, runtime]
 
 type RcCount = DefaultRc
 

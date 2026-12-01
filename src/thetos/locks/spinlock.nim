@@ -4,7 +4,7 @@
 ## holder is delayed. Use `std/locks.Lock` for critical sections that may
 ## block or take substantial time.
 
-import std/atomics
+import ../private/atomicops
 
 type SpinLock* = object
   ## Non-reentrant lock. A default value is unlocked.
@@ -35,8 +35,11 @@ template withLock*(lock: var SpinLock, body: untyped) =
   ## Acquires the lock, runs the body and releases it on scope exit.
   let lockAddr = addr lock
   acquire(lockAddr[])
-  {.locks: [lock].}:
-    try:
+  try:
+    when defined(nimony):
       body
-    finally:
-      release(lockAddr[])
+    else:
+      {.locks: [lock].}:
+        body
+  finally:
+    release(lockAddr[])
