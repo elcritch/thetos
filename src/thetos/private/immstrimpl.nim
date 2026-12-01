@@ -73,28 +73,8 @@ proc low*(s: ImmStr): int {.inline.} =
 proc isEmpty*(s: ImmStr): bool {.inline.} =
   s.node == nil
 
-when defined(nimony):
-  func borrowBytes(s: ImmStr): openArray[char] {.inline.} =
-    if s.node == nil:
-      return "".toOpenArray(0, -1)
-    return s.node.strBytes.toOpenArray(0, s.node.len - 1)
-
-  template toOpenArray*(s: ImmStr): untyped =
-    # A mutable local can bypass Nimony's readonlyView check (nim-lang/nimony#3295).
-    {.error: "ImmStr.toOpenArray requires read-only views. Use items or $ on Nimony.".}
-
-else:
-  {.push experimental: "views".}
-  proc toOpenArray*(s: ImmStr): openArray[char] {.inline.} =
-    ## A read-only view of the bytes, valid while the owner is alive.
-    if s.node == nil:
-      return "".toOpenArray(0, -1)
-    return s.node.strBytes.toOpenArray(0, s.node.len - 1)
-
-  {.pop.}
-
-  template borrowBytes(s: ImmStr): untyped =
-    toOpenArray(s)
+template toOpenArray*(s: ImmStr): untyped =
+  {.error: "ImmStr.toOpenArray was removed. Use items or copy the string with $.".}
 
 proc `[]`*(s: ImmStr, i: Natural): char {.inline.} =
   ## Byte `i`.
@@ -124,13 +104,16 @@ proc `[]`*[U, V: Ordinal](s: ImmStr, x: HSlice[U, V]): ImmStr =
     raiseIndex(b, s.len)
   toImmStr(toOpenArray(s.node.strBytes, a, b))
 
-proc toCString*(s: ImmStr): cstring =
-  ## A read-only, NUL-terminated view of the bytes, without copying. Valid while `s`
-  ## is alive.
+func toCString*(s: ImmStr): cstring {.inline.} =
+  ## Borrows a NUL-terminated C pointer. Keep `s` alive and treat the bytes as read-only.
   if s.node == nil:
     cstring("")
   else:
     cast[cstring](s.node.strBytes)
+
+template borrowBytes(s: ImmStr): untyped =
+  # For internal calls that read the bytes while the owner remains alive.
+  system.toOpenArray(cast[ptr UncheckedArray[char]](toCString(s)), 0, s.len - 1)
 
 proc `$`*(s: ImmStr): string =
   ## Copies the bytes into a Nim `string`.

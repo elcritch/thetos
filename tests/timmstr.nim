@@ -94,32 +94,18 @@ suite "ImmStr":
     check s.validateUtf8() == -1
     check toImmStr("ok\xff").validateUtf8() == 2
 
-  test "toOpenArray needs no copy":
-    let s = toImmStr("bytes")
-    proc count(x: openArray[char]): int =
-      x.len
-
-    check count(s.toOpenArray) == 5 and count(default(ImmStr).toOpenArray) == 0
-
-  test "byte views are read-only and evaluate the owner once":
-    var calls = 0
-    proc make(): ImmStr =
-      inc calls
-      toImmStr("a\0b")
-
-    proc matches(bytes: openArray[char]): bool =
-      bytes == ['a', '\0', 'b']
-
-    check matches(make().toOpenArray)
-    check calls == 1
+  test "byte iteration and string copies preserve shared storage":
+    let s = toImmStr("a\0b")
+    let snapshot = s
+    var bytes: seq[char]
+    for c in s:
+      bytes.add c
+    check bytes == @['a', '\0', 'b']
+    var copy = $s
+    copy[0] = 'z'
+    check $snapshot == "a\0b" and copy == "z\0b"
     static:
-      doAssert not compiles(
-        (
-          block:
-            let s = toImmStr("abc")
-            s.toOpenArray[0] = 'x'
-        )
-      )
+      doAssert not compiles(toImmStr("abc").toOpenArray())
 
   test "random strings round-trip":
     var r = initRand(3)

@@ -21,6 +21,7 @@ runnableExamples:
 
 import std/[hashes, unicode]
 import ./private/core
-import ./[flexvec, immstr]
+import ./flexvec
+from ./immstr {.all.} import ImmStr, toImmStr, borrowBytes
 
 include ./private/flexstrimpl

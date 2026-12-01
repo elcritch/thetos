@@ -19,6 +19,10 @@ proc checkStrings() =
   assert empty.isEmpty and empty.len == 0
   assert $empty == ""
   assert empty.runeLen == 0
+  let sharedText = toImmStr("abc")
+  var owned = $sharedText
+  owned[0] = 'z'
+  assert owned == "zbc" and $sharedText == "abc"
   for text in ["hello", "hello, wörld", "a longer string with a NUL\0 in it"]:
     let s = toImmStr(text)
     assert $s == text

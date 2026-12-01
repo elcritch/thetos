@@ -29,6 +29,7 @@ from ./local import `[]`, `[]=`, `$`, add, incl, isEmpty, items, len, pairs, pus
 from ./private/core import raiseKeyError, resetOnError
 from ./triemap {.all.} as maps import findWritableValue
 from ./flexvec {.all.} as vectors import writableValue
+from ./immstr {.all.} as strings import borrowBytes
 
 export JsonNodeKind, JsonParsingError
 
@@ -438,9 +439,9 @@ proc appendJson(output: var string, value: JsonValue) =
     output.addFloat(value.real)
   of JString:
     if value.rawNumber:
-      output.add(value.text.toOpenArray())
+      output.add(borrowBytes(value.text))
     else:
-      output.appendQuoted(value.text.toOpenArray())
+      output.appendQuoted(borrowBytes(value.text))
   of JArray:
     output.add('[')
     var first = true
@@ -457,7 +458,7 @@ proc appendJson(output: var string, value: JsonValue) =
       if not first:
         output.add(',')
       first = false
-      output.appendQuoted(key.toOpenArray())
+      output.appendQuoted(borrowBytes(key))
       output.add(':')
       output.appendJson(item)
     output.add('}')

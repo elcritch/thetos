@@ -465,7 +465,7 @@ import thetos
 let name = toImmStr("wörld")
 let greeting = "hello, " & name               # builds a new ImmStr
 assert greeting.len == 13 and greeting.runeLen == 12   # bytes vs code points
-assert greeting.startsWith("hello") and greeting.find(name.toOpenArray) == 7
+assert greeting.startsWith("hello") and greeting.find($name) == 7
 assert $greeting[7 .. ^1] == "wörld"
 assert hash(name) == hash("wörld")             # same hash as the string
 
@@ -480,15 +480,19 @@ name uses the same lookup and avoids allocating a temporary key.
 
 Like `string`, an `ImmStr` holds bytes, so UTF-8 text works as usual:
 `len` and indexing count bytes, and `runes`, `runeLen` and `validateUtf8`
-work with code points. `toOpenArray` and `toCString` give read-only views
-of the bytes. Keep the owning `ImmStr` alive while using either view. Building a
-new string (`&`, slicing) copies. Use `FlexStr` for long text that is edited often.
+work with code points. Use `items` to iterate over bytes or `$value` to make an
+independent string. `toCString` borrows a NUL-terminated C pointer. Keep the
+owning `ImmStr` alive and treat the C pointer as read-only. Building a new string
+(`&`, slicing) copies. Use `FlexStr` for long text that is edited often.
+
+`ImmStr.toOpenArray()` was removed because experimental byte views could expose
+mutable access to shared storage.
 
 Nim's C-family backends use the platform's `memchr` for character and one-byte
 pattern searches.
 
 API: `toImmStr`, `len`, `[]` (also `^i` and slices), `isEmpty`,
-`toOpenArray`, `toCString`, `$`, `items`, `pairs`, `runes`, `runeLen`,
+`toCString`, `$`, `items`, `pairs`, `runes`, `runeLen`,
 `validateUtf8`, `&`, `find`, `contains`/`in`, `startsWith`, `endsWith`,
 `==`, `cmp`, `<`, `<=`, `hash`.
 
@@ -876,11 +880,6 @@ Import `thetos/immstr`, `thetos/locks/spinlock`, and `thetos/locks/adaptivelock`
 directly on Nimony. These modules have been tested with the C backend on
 Nimony 0.6.4 and 0.6.5 on macOS arm64. The persistent collections and
 `import thetos` still require Nim 2.
-
-Use `items` to iterate over `ImmStr` bytes or `$value` to make an independent
-string. `ImmStr.toOpenArray()` is disabled on Nimony because the compiler
-currently allows writes through a read-only view.
-[Nimony issue #3295](https://github.com/nim-lang/nimony/issues/3295)
 
 ```sh
 nimony c -r --path:src tests/nimony/tlocks.nim

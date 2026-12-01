@@ -14,7 +14,7 @@ proc toFlexStr*(s: openArray[char]): FlexStr =
   result.bytes.add(s)
 
 proc toFlexStr*(s: ImmStr): FlexStr =
-  toFlexStr(toOpenArray(s))
+  toFlexStr(borrowBytes(s))
 
 proc len*(s: FlexStr): int {.inline.} =
   ## Length in bytes. See `runeLen` for the number of UTF-8 code points.
