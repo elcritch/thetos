@@ -39,6 +39,14 @@ proc checkModel[K, V](m: TrieMap[K, V], model: Table[K, V]) =
     check m[k] == v
 
 suite "TrieMap":
+  test "string keys can be inserted by a non-raising procedure":
+    proc insert(m: var TrieMap[string, int]) {.raises: [].} =
+      m["selector"] = 42
+
+    var m: TrieMap[string, int]
+    m.insert()
+    check m["selector"] == 42
+
   test "plain strings probe ImmStr keys":
     var fallback: int
     var m: TrieMap[ImmStr, ptr int]

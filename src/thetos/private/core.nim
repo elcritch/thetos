@@ -173,8 +173,12 @@ template resetOnCopyError*(T: typedesc, value, body: untyped) =
 
 proc ownedCopy*[T](value: T): T {.inline.} =
   ## Clean up a partial copy if an element hook raises.
-  resetOnError(result):
+  when T is string:
+    # Native string copies cannot raise a catchable exception.
     result = value
+  else:
+    resetOnError(result):
+      result = value
 
 template appendCopy*(v, x: untyped) =
   ## Resolve the container's add overload where it is defined.
