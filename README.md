@@ -484,11 +484,6 @@ work with code points. `toOpenArray` and `toCString` give read-only views
 of the bytes. Keep the owning `ImmStr` alive while using either view. Building a
 new string (`&`, slicing) copies. Use `FlexStr` for long text that is edited often.
 
-On Nimony, import `thetos/immstr` directly and use `items` to iterate over bytes
-or `$value` to make an independent string. The compiler rejects
-`ImmStr.toOpenArray()` because Nimony currently lets writes through a
-read-only view. [Nimony issue #3295](https://github.com/nim-lang/nimony/issues/3295)
-
 Nim's C-family backends use the platform's `memchr` for character and one-byte
 pattern searches.
 
@@ -875,6 +870,23 @@ snapshots across processes on POSIX and Windows. See the
 * thetos requires Nim 2.2.12 or later. Nim 2.2.10 can leak allocations when
   a copy raises during a vector update or `Atom.update`.
 
+## Nimony compatibility
+
+Import `thetos/immstr`, `thetos/locks/spinlock`, and `thetos/locks/adaptivelock`
+directly on Nimony. These modules have been tested with the C backend on
+Nimony 0.6.4 and 0.6.5 on macOS arm64. The persistent collections and
+`import thetos` still require Nim 2.
+
+Use `items` to iterate over `ImmStr` bytes or `$value` to make an independent
+string. `ImmStr.toOpenArray()` is disabled on Nimony because the compiler
+currently allows writes through a read-only view.
+[Nimony issue #3295](https://github.com/nim-lang/nimony/issues/3295)
+
+```sh
+nimony c -r --path:src tests/nimony/tlocks.nim
+nimony c -r --path:src -d:thetosTrackAllocs tests/nimony/timmstr.nim
+```
+
 ## References
 
 The data structures follow these papers:
@@ -907,16 +919,6 @@ nim testThreadsOff          # container tests with --threads:off
 nim testLocal               # container tests against thetos/local
 nim r tests/ttriemap.nim    # one test file
 atlas-run tests -- --skipParentCfg --threads:on --mm:arc   # what CI runs, in parallel
-```
-
-The standalone `thetos/immstr`, `thetos/locks/spinlock`, and
-`thetos/locks/adaptivelock` modules work with the Nimony C backend. These
-tests run on Nimony 0.6.4 and 0.6.5 on macOS arm64. The persistent
-collections and `import thetos` still require Nim 2.
-
-```sh
-nimony c -r --path:src tests/nimony/tlocks.nim
-nimony c -r --path:src -d:thetosTrackAllocs tests/nimony/timmstr.nim
 ```
 
 `tests/tleaks.nim` builds with `-d:thetosTrackAllocs` and checks that
