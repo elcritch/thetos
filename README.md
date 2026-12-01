@@ -739,6 +739,29 @@ compare which atom two handles refer to, not the values.
 API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 `version`, `refresh`, `isNil`, `==`, `hash`, `$`.
 
+## SpinLock
+
+Import `thetos/spinlock` to guard very short critical sections within one
+process. A default `SpinLock` starts unlocked. Keep it at a stable address
+once shared, and acquire and release it on the same thread.
+
+```nim
+import thetos/spinlock
+
+var lock: SpinLock
+var pending: int
+
+withLock lock:
+  inc pending
+```
+
+`withLock` releases the lock on scope exit, including when the body raises.
+`tryAcquire` returns immediately, while `acquire` waits by polling. The lock
+is non-reentrant. Use `std/locks.Lock` for sections that may block or run long
+enough to keep other threads spinning.
+
+API: `tryAcquire`, `acquire`, `release`, `withLock`.
+
 ## Thread-safety contract
 
 * Containers can be shared and copied between threads freely. A copy is an
