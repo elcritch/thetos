@@ -739,7 +739,13 @@ compare which atom two handles refer to, not the values.
 API: `newAtomRef`, `load`, `store`, `exchange`, `update`, `updateIt`,
 `version`, `refresh`, `isNil`, `==`, `hash`, `$`.
 
-## SpinLock
+## Locks
+
+Use these locks when threads need to update related pieces of shared mutable
+state together, such as a queue's index and count. Both are opt-in modules
+under `thetos/locks/`.
+
+### SpinLock
 
 Import `thetos/locks/spinlock` to guard very short critical sections within one
 process. A default `SpinLock` starts unlocked. Keep it at a stable address
@@ -762,7 +768,7 @@ enough to keep other threads spinning.
 
 API: `tryAcquire`, `acquire`, `release`, `withLock`.
 
-## AdaptiveLock
+### AdaptiveLock
 
 Import `thetos/locks/adaptivelock` when you need many small locks and want waiting
 threads to sleep under sustained contention. Each `AdaptiveLock` occupies
