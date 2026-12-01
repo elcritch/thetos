@@ -877,9 +877,9 @@ snapshots across processes on POSIX and Windows. See the
 ## Nimony compatibility
 
 Import `thetos/immstr`, `thetos/locks/spinlock`, and `thetos/locks/adaptivelock`
-directly on Nimony. These modules have been tested with the C backend on
-Nimony 0.6.4 and 0.6.5 on macOS arm64. The persistent collections and
-`import thetos` still require Nim 2.
+directly on Nimony. These modules target the current Nimony nightly, tested
+with version 0.6.5 (`7c20d20f7`) on macOS arm64 using the C backend. The
+persistent collections and `import thetos` still require Nim 2.
 
 ```sh
 nimony c -r --path:src tests/nimony/tlocks.nim
