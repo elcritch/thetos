@@ -1,7 +1,80 @@
 # Clove
 
-Clove reads a subset of Clojure into source forms backed by Thetos
-`TrieVec` and `ImmStr`. `readForms` returns the top-level forms in source order.
+Clove is a small Clojure interpreter built with Thetos. Vectors and lists
+use `TrieVec`, maps use `TrieMap`, sets use `TrieSet`, and names and strings
+use `ImmStr`. Updating a nested collection lets a program keep both versions.
+
+## Run the example
+
+From the repository root, run the bundled [sharing.clj](sharing.clj).
+
+```console
+$ nim r --hints:off examples/clove/clove.nim examples/clove/sharing.clj
+[[1 2] [1 2 3]]
+```
+
+```clojure
+(defn record-hit [state hit]
+  (assoc state :hits (conj (:hits state) hit)))
+
+(let [before {:hits [1 2]}
+      after  (record-hit before 3)]
+  [(:hits before) (:hits after)])
+```
+
+In `record-hit`, the keyword `:hits` looks up the vector in `state`. `conj`
+appends the new hit, and `assoc` returns a map containing the longer vector.
+The final expression looks up `:hits` in each snapshot.
+
+With no arguments, Clove opens a multiline REPL in a terminal. Definitions
+persist across prompts. Use `-e` to evaluate an expression, or pipe a program
+on standard input. Each batch run prints the value of its last form.
+
+```console
+$ nim r --hints:off examples/clove/clove.nim -e '(count #{:a :b})'
+2
+```
+
+## Language
+
+| Forms and functions | Behavior |
+| --- | --- |
+| `quote` or `'` | Read a form as data, including its nested symbols and lists. |
+| `if`, `do` | Select one branch or evaluate a body in order. Only `nil` and `false` are false. |
+| `let`, `def` | Bind names sequentially in a lexical scope or define a session global. |
+| `fn`, `defn` | Create fixed-arity functions with lexical captures. Named functions can call themselves. |
+| `list`, `vector`, `hash-map`, `hash-set` | Construct collections from evaluated arguments. |
+| `get`, `contains?`, `count`, `first`, `rest`, `nth` | Look up keys, count members, and access elements. String indices count Unicode code points. |
+| `assoc`, `dissoc`, `conj`, `disj` | Return updated collections. `conj` appends to vectors and prepends to lists. |
+| `+`, `-`, `*`, `quot`, `=`, `<`, `<=`, `>`, `>=`, `not` | Use signed 64-bit integer arithmetic, structural equality, integer comparison, and logical negation. |
+| `str`, `println` | Build a string or print a line. |
+
+Maps, keywords, sets, and vectors can be called for lookup. Lists and vectors
+with equal elements compare equal, including when used as keys. Map and set
+literals report duplicate keys or members at their source location. The
+`hash-map` constructor keeps the last value for a key, and `hash-set`
+keeps the first of any equal members.
+
+## Use from Nim
+
+Reuse an `Interpreter` to evaluate several submissions in the same session.
+
+```nim
+import examples/clove/clove
+
+var vm: Interpreter
+discard vm.eval("(def hits [1 2])")
+doAssert $vm.eval("(conj hits 3)") == "[1 2 3]"
+doAssert $vm.eval("hits") == "[1 2]"
+```
+
+An `EvalError` carries a source name and position. A function body keeps the
+source location from its definition when invoked from a later submission.
+
+## Read source forms
+
+`readForms` returns the top-level forms in source order. `iterForms` yields each
+form as the reader finishes it. Both work independently of the evaluator.
 
 ```nim
 import examples/clove/reader
@@ -17,9 +90,9 @@ let firstHit = bindings[1].entries[0].value.elements[0]
 doAssert firstHit.integer == 1
 ```
 
-Save this snippet in the repository root and run it with
-`nim r --path:src your_file.nim`. Run the reader tests with
-`nim r tests/tclovereader.nim`.
+Save either Nim snippet in the repository root and run it with
+`nim r --path:src your_file.nim`. Run the evaluator tests with
+`nim r tests/tcloveeval.nim` or the whole suite with `nim test`.
 
 The demo reads `nil`, booleans, signed decimal `int64` values, strings, symbols,
 keywords, lists, vectors, maps, and sets. It skips ASCII whitespace, commas, and

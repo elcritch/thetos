@@ -1,5 +1,6 @@
 import std/[strutils, unittest]
 import ../examples/clove/reader
+from thetos/private/runtime import liveAllocations
 
 proc checkError(input, message: string, offset, line, column: int) =
   const sourceName = "example.clj"
@@ -183,3 +184,32 @@ suite "Clove reader":
     checkError("' ; comment", "expected a form after quote", 11, 1, 12)
     checkError("#_ x", "unsupported reader dispatch", 0, 1, 1)
     checkError("@x", "unsupported reader macro", 0, 1, 1)
+
+  test "yields complete forms before an incomplete form":
+    var numbers: seq[int64]
+    expect IncompleteInputError:
+      for form in iterForms("1 2 [3"):
+        numbers.add(form.integer)
+    check numbers == @[1'i64, 2]
+
+  test "distinguishes unfinished input from malformed input":
+    for input in ["(", "' ", "{:x", "#", "\"abc", "\"a\\", "\"\\u12", "\"\\uD800\\"]:
+      expect IncompleteInputError:
+        discard readForms(input)
+    for input in ["(]", "')", "{:x}", "#x", "\"\\u12x", "\"\\uD800x", "\"\\uD800\\x"]:
+      try:
+        discard readForms(input)
+        check false
+      except ReaderError as error:
+        check not (error of IncompleteInputError)
+
+  test "read errors release complete forms and partially built collections":
+    for input in ["[1] :ok {:a [1] :b [2", "[:x 2)", "{:a 1 [2", "{[1] [2)", "{[1]}"]:
+      let before = liveAllocations()
+      expect ReaderError:
+        discard readForms(input)
+      check liveAllocations() == before
+      expect ReaderError:
+        for form in iterForms(input):
+          discard form.kind
+      check liveAllocations() == before

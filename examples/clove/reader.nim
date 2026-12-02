@@ -50,6 +50,9 @@ type
     sourceName*: string
     position*: SourcePosition
 
+  IncompleteInputError* = object of ReaderError
+    ## More source is needed to finish a form.
+
   Reader = object
     input, sourceName: string
     position: SourcePosition
@@ -88,10 +91,15 @@ proc advance(r: var Reader): char =
   else:
     inc r.position.column
 
-proc fail(r: Reader, at: SourcePosition, message: string) {.noreturn.} =
-  var error = newException(
-    ReaderError, r.sourceName & ":" & $at.line & ":" & $at.column & ": " & message
-  )
+proc fail(
+    r: Reader, at: SourcePosition, message: string, incomplete = false
+) {.noreturn.} =
+  let detail = r.sourceName & ":" & $at.line & ":" & $at.column & ": " & message
+  let error: ref ReaderError =
+    if incomplete:
+      newException(IncompleteInputError, detail)
+    else:
+      newException(ReaderError, detail)
   error.sourceName = r.sourceName
   error.position = at
   raise error
@@ -113,15 +121,25 @@ proc hexCodeUnit(r: var Reader): int =
   # parseHex also accepts prefixes and underscores. Escapes require four plain digits.
   for i in 0 ..< 4:
     if r.atEnd() or r.peek() notin HexDigits:
-      r.fail(r.position, "expected four hexadecimal digits in Unicode escape")
+      r.fail(
+        r.position,
+        "expected four hexadecimal digits in Unicode escape",
+        incomplete = r.atEnd(),
+      )
     r.advanceOnLine(1)
   discard parseHex(r.input, result, start, maxLen = 4)
 
 proc unicodeEscape(r: var Reader, at: SourcePosition): string =
   let first = r.hexCodeUnit()
   if first in 0xD800 .. 0xDBFF:
-    if r.atEnd() or r.advance() != '\\' or r.atEnd() or r.advance() != 'u':
-      r.fail(at, "high surrogate must be followed by a low surrogate escape")
+    for ch in "\\u":
+      if r.atEnd() or r.peek() != ch:
+        r.fail(
+          at,
+          "high surrogate must be followed by a low surrogate escape",
+          incomplete = r.atEnd(),
+        )
+      discard r.advance()
     let second = r.hexCodeUnit()
     if second notin 0xDC00 .. 0xDFFF:
       r.fail(at, "high surrogate must be followed by a low surrogate escape")
@@ -146,7 +164,7 @@ proc readString(r: var Reader, start: SourcePosition): Form =
       )
     of '\\':
       if r.atEnd():
-        r.fail(at, "unterminated string escape")
+        r.fail(at, "unterminated string escape", incomplete = true)
       let escape = r.advance()
       case escape
       of '"', '\\':
@@ -167,7 +185,7 @@ proc readString(r: var Reader, start: SourcePosition): Form =
         r.fail(at, "unsupported string escape \\" & escape)
     else:
       value.add(ch)
-  r.fail(start, "unterminated string")
+  r.fail(start, "unterminated string", incomplete = true)
 
 proc readToken(r: var Reader, start: SourcePosition): Form =
   let first = r.peek()
@@ -221,16 +239,19 @@ proc readCollection(
     r: var Reader, start: SourcePosition, opener: string, closer: char, kind: FormKind
 ): Form =
   r.advanceOnLine(opener.len)
-  result = Form(kind: kind, span: SourceSpan(start: start))
+  # A reader error must release every node collected before the closing delimiter.
+  var collection = Form(kind: kind, span: SourceSpan(start: start))
   while true:
     r.skipIgnored()
     if r.atEnd():
-      r.fail(start, "unclosed '" & opener & "', expected '" & closer & "'")
+      r.fail(
+        start, "unclosed '" & opener & "', expected '" & closer & "'", incomplete = true
+      )
     let ch = r.peek()
     if ch == closer:
       discard r.advance()
-      result.span.stop = r.position
-      break
+      collection.span.stop = r.position
+      return collection
     if ch in ClosingDelimiters:
       r.fail(
         r.position,
@@ -246,12 +267,14 @@ proc readCollection(
           r.position,
           "expected a value for the map key at " & $item.span.start.line & ":" &
             $item.span.start.column,
+          incomplete = r.atEnd(),
         )
       if r.peek() in ClosingDelimiters:
         r.fail(r.position, "unexpected '" & r.peek() & "' while reading a map value")
-      result.entries.add(MapEntry(key: item, value: r.readForm()))
+      let value = r.readForm()
+      collection.entries.add(MapEntry(key: item, value: value))
     else:
-      result.elements.add(item)
+      collection.elements.add(item)
 
 proc readForm(r: var Reader): Form =
   let start = r.position
@@ -265,7 +288,11 @@ proc readForm(r: var Reader): Form =
   of '#':
     let next = start.offset + 1
     if next == r.input.len or r.input[next] != '{':
-      r.fail(start, "unsupported reader dispatch, expected '#{'")
+      r.fail(
+        start,
+        "unsupported reader dispatch, expected '#{'",
+        incomplete = next == r.input.len,
+      )
     result = r.readCollection(start, "#{", '}', FormKind.Set)
   of '"':
     result = r.readString(start)
@@ -277,6 +304,7 @@ proc readForm(r: var Reader): Form =
       r.fail(
         r.position,
         "expected a form after quote at " & $start.line & ":" & $start.column,
+        incomplete = r.atEnd(),
       )
     let target = r.readForm()
     let symbol = Form(kind: FormKind.Symbol, span: marker, text: "quote".toImmStr())
@@ -292,12 +320,19 @@ proc readForm(r: var Reader): Form =
   else:
     result = r.readToken(start)
 
-proc readForms*(input: string, sourceName = "<input>"): TrieVec[Form] =
-  ## Read all top-level forms in order. Raise `ReaderError` on invalid syntax.
+iterator iterForms*(input: string, sourceName = "<input>"): Form =
+  ## Yield each complete top-level form in source order. Raise `ReaderError` on invalid syntax.
   var r = Reader(
     input: input, sourceName: sourceName, position: SourcePosition(line: 1, column: 1)
   )
   r.skipIgnored()
   while not r.atEnd():
-    result.add(r.readForm())
+    yield r.readForm()
     r.skipIgnored()
+
+proc readForms*(input: string, sourceName = "<input>"): TrieVec[Form] =
+  ## Read all top-level forms in order. Raise `ReaderError` on invalid syntax.
+  var forms: TrieVec[Form]
+  for form in iterForms(input, sourceName):
+    forms.add(form)
+  result = move(forms)

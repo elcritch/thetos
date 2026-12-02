@@ -54,6 +54,9 @@ Thread-local variants with
 non-atomic reference counts live in `thetos/local`; see
 [Thread-local containers](#thread-local-containers).
 
+For a runnable example of updating nested maps and vectors, see the
+[Clove interpreter](examples/clove/README.md).
+
 ## How updates work
 
 The API has two styles that share one implementation:
