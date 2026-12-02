@@ -24,13 +24,13 @@ type
 template childArr[T](n: VecPtr[T]): ptr UncheckedArray[VecPtr[T]] =
   cast[ptr UncheckedArray[VecPtr[T]]](cast[uint](n) + uint(sizeof(VecNode[T])))
 
-template elemArr[T](n: VecPtr[T]): ptr UncheckedArray[T] =
+proc elemArr[T](n: VecPtr[T]): ptr UncheckedArray[T] {.inline.} =
   cast[ptr UncheckedArray[T]](cast[uint](n) +
     uint(alignUp(sizeof(VecNode[T]), alignof(T))))
 
 proc allocLeaf[T](): VecPtr[T] =
-  static:
-    doAssert alignof(T) <= 16, "element alignment above 16 is unsupported"
+  when alignof(T) > 16:
+    {.error: "element alignment above 16 is unsupported".}
   result = cast[VecPtr[T]](allocRaw(
     alignUp(sizeof(VecNode[T]), alignof(T)) + vecWidth * sizeof(T)
   ))
@@ -46,8 +46,7 @@ proc release[T](n: VecPtr[T]) {.raises: [], gcsafe.} =
     if n.leaf:
       let es = n.elemArr
       for i in 0 ..< n.count:
-        {.cast(raises: []), cast(gcsafe).}:
-          `=destroy`(es[i])
+        destroyStored(es[i])
     else:
       let cs = n.childArr
       for i in 0 ..< n.count:
@@ -95,10 +94,7 @@ proc `=dup`*[T](v: TrieVec[T]): TrieVec[T] =
     retain(v.root)
   if v.tail != nil:
     retain(v.tail)
-  result.size = v.size
-  result.shift = v.shift
-  result.root = v.root
-  result.tail = v.tail
+  result = TrieVec[T](size: v.size, shift: v.shift, root: v.root, tail: v.tail)
 
 proc `=copy`*[T](dst: var TrieVec[T], src: TrieVec[T]) =
   if src.root != nil:
@@ -113,7 +109,7 @@ proc `=copy`*[T](dst: var TrieVec[T], src: TrieVec[T]) =
 
 proc initTrieVec*[T](): TrieVec[T] =
   ## Returns an empty vector. `default(TrieVec[T])` is also empty.
-  discard
+  TrieVec[T]()
 
 proc len*[T](v: TrieVec[T]): int {.inline.} =
   v.size
@@ -146,27 +142,33 @@ proc `[]`*[T](v: TrieVec[T], i: Natural): lent T =
   v.leafFor(i).elemArr[i and vecMask]
 
 proc `[]`*[T](v: TrieVec[T], i: BackwardsIndex): lent T =
-  v[v.size - int(i)]
+  let index = v.size - int(i)
+  if index < 0:
+    raiseIndex(index, v.size)
+  v[Natural(index)]
 
 proc first*[T](v: TrieVec[T]): lent T =
   v[0]
 
 proc last*[T](v: TrieVec[T]): lent T =
-  v[v.size - 1]
+  v[^1]
 
 proc get*[T](v: TrieVec[T], i: int): Option[T] =
   ## Element `i`, or `none` when `i` is out of range (including negative).
   if i >= 0 and i < v.len:
-    option(ownedCopy(v[i]))
+    storedOption(ownedCopy(v[i]))
   else:
-    none(T)
+    none[T]()
 
-proc getOrDefault*[T](v: TrieVec[T], i: int, def: T = default(T)): T =
+proc getOrDefault*[T](v: TrieVec[T], i: int, def: T): T =
   ## Element `i`, or `def` when `i` is out of range (including negative).
   if i >= 0 and i < v.len:
     v[i]
   else:
     def
+
+proc getOrDefault*[T](v: TrieVec[T], i: int): T =
+  getOrDefault(v, i, default(T))
 
 proc newPath[T](level: int, node: VecPtr[T]): VecPtr[T] =
   if level == 0:
@@ -183,7 +185,8 @@ proc pushTail[T](slot: var VecPtr[T], level, size: int, tailNode: VecPtr[T]) =
     slot.childArr[sub] = tailNode
     slot.count = sub + 1
   elif sub < slot.count:
-    pushTail(slot.childArr[sub], level - vecBits, size, tailNode)
+    let child = addr slot.childArr[sub]
+    pushTail(child[], level - vecBits, size, tailNode)
   else:
     slot.childArr[sub] = newPath(level - vecBits, tailNode)
     slot.count = sub + 1
@@ -226,7 +229,8 @@ proc assocRec[T](slot: var VecPtr[T], level, i: int, value: var T) =
   if level == 0:
     slot.elemArr[i and vecMask] = move(value)
   else:
-    assocRec(slot.childArr[(i shr level) and vecMask], level - vecBits, i, value)
+    let child = addr slot.childArr[(i shr level) and vecMask]
+    assocRec(child[], level - vecBits, i, value)
 
 proc `[]=`*[T](v: var TrieVec[T], i: Natural, x: sink T) =
   ## Replaces element `i` in this vector value only.
@@ -246,7 +250,8 @@ proc popTail[T](slot: var VecPtr[T], level, size: int) =
   let sub = ((size - 2) shr level) and vecMask
   if level > vecBits:
     ensureOwned(slot)
-    popTail(slot.childArr[sub], level - vecBits, size)
+    let child = addr slot.childArr[sub]
+    popTail(child[], level - vecBits, size)
     if slot.childArr[sub] == nil:
       slot.count = sub
       if sub == 0:
@@ -319,12 +324,28 @@ proc put*[T](v: sink TrieVec[T], i: Natural, x: sink T): TrieVec[T] =
   resetOnError(result):
     result[i] = x
 
-proc update*[T, F](v: sink TrieVec[T], i: Natural, f: F): TrieVec[T] =
-  ## Returns a vector with element `i` replaced by `f(v[i])`.
+template updateTrieVecValue(v, i, f: untyped) =
   result = v
   resetOnError(result):
     let next = f(result[i])
     result[i] = next
+
+when defined(nimony):
+  # An explicit proc type gives Nimony a type for inline callbacks.
+  proc update*[T](
+      v: sink TrieVec[T], i: Natural, f: proc(x: T): T {.closure.}
+  ): TrieVec[T] =
+    updateTrieVecValue(v, i, f)
+
+  proc update*[T](
+      v: sink TrieVec[T], i: Natural, f: proc(x: T): T {.closure, raises.}
+  ): TrieVec[T] {.raises.} =
+    updateTrieVecValue(v, i, f)
+
+else:
+  proc update*[T, F](v: sink TrieVec[T], i: Natural, f: F): TrieVec[T] {.canRaise.} =
+    ## Returns a vector with element `i` replaced by `f(v[i])`.
+    updateTrieVecValue(v, i, f)
 
 template updateIt*[T](v: TrieVec[T], i: Natural, op: untyped): TrieVec[T] =
   ## Like `update`, with the new element given as an expression of `it`,
@@ -348,10 +369,11 @@ proc take*[T](v: sink TrieVec[T], n: Natural): TrieVec[T] =
       discard result.pop()
 
 proc toTrieVec*[T](xs: openArray[T]): TrieVec[T] =
+  result = TrieVec[T]()
   resetOnError(result):
     result.add(xs)
 
-iterator items*[T](v: TrieVec[T]): lent T =
+iterator items*[T](v: TrieVec[T]): lent T {.canHaveSideEffects.} =
   let keep = `=dup`(v) # iterate a snapshot even if `v` is reassigned
   let off = tailOffset(keep.size)
   var i = 0
@@ -363,7 +385,7 @@ iterator items*[T](v: TrieVec[T]): lent T =
   for j in 0 ..< keep.size - off:
     yield keep.tail.elemArr[j]
 
-iterator pairs*[T](v: TrieVec[T]): (int, T) =
+iterator pairs*[T](v: TrieVec[T]): (int, T) {.canHaveSideEffects.} =
   var i = 0
   for x in v:
     yield (i, x)
@@ -382,7 +404,7 @@ proc `==`*[T](a, b: TrieVec[T]): bool =
     return true
   var i = 0
   for x in a:
-    if not (x == b[i]):
+    if not (x == b[cast[Natural](i)]):
       return false
     inc i
   true
@@ -400,5 +422,5 @@ proc `$`*[T](v: TrieVec[T]): string =
     if not first:
       result.add ", "
     first = false
-    result.addQuoted x
+    result.addStoredQuoted x
   result.add "]"

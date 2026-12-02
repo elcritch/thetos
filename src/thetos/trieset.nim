@@ -11,8 +11,12 @@ runnableExamples:
   assert 4 notin a and 4 in b
   assert (a + toTrieSet([9])).len == 4
 
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+
 import std/[bitops, hashes, options]
 import ./private/core
+include ./private/compat2
 export DiffKind
 
 type RcCount = DefaultRc

@@ -24,8 +24,7 @@ proc `=wasMoved`*[T](s: var TrieSet[T]) =
 proc `=dup`*[T](s: TrieSet[T]): TrieSet[T] =
   if s.root != nil:
     retain(s.root)
-  result.root = s.root
-  result.size = s.size
+  result = TrieSet[T](root: s.root, size: s.size)
 
 proc `=copy`*[T](dst: var TrieSet[T], src: TrieSet[T]) =
   if src.root != nil:
@@ -36,7 +35,7 @@ proc `=copy`*[T](dst: var TrieSet[T], src: TrieSet[T]) =
 
 proc initTrieSet*[T](): TrieSet[T] =
   ## Returns an empty set. `default(TrieSet[T])` is also empty.
-  discard
+  TrieSet[T]()
 
 proc len*[T](s: TrieSet[T]): int {.inline.} =
   s.size
@@ -68,10 +67,11 @@ proc erase*[T](s: sink TrieSet[T], x: T): TrieSet[T] =
   result.excl(x)
 
 proc toTrieSet*[T](items: openArray[T]): TrieSet[T] =
+  result = TrieSet[T]()
   for x in items:
     result.incl(x)
 
-iterator items*[T](s: TrieSet[T]): lent T =
+iterator items*[T](s: TrieSet[T]): lent T {.canHaveSideEffects.} =
   let keep = `=dup`(s) # iterate a snapshot even if `s` is reassigned
   for e in champEntries(keep.root):
     yield e.key
@@ -87,7 +87,7 @@ proc `<=`*[T](a, b: TrieSet[T]): bool =
       return false
   true
 
-iterator diff*[T](a, b: TrieSet[T]): SetDiff[T] =
+iterator diff*[T](a, b: TrieSet[T]): SetDiff[T] {.canHaveSideEffects.} =
   ## Yields every item added in `b` or removed from `a`. Parts of the two
   ## sets that are still shared are skipped without being visited. Matching
   ## two full-hash collision buckets can require comparing every pair of
@@ -115,22 +115,28 @@ proc `==`*[T](a, b: TrieSet[T]): bool =
 proc `+`*[T](a, b: TrieSet[T]): TrieSet[T] =
   ## Union, sharing one-sided and common branches. An equal element comes
   ## from the smaller operand, or from `b` on a tie.
+  result = TrieSet[T]()
   if a.size >= b.size:
-    result.root =
-      mergeChamp(a.root, b.root, a.size, b.size, false, KeepRight(), result.size)
+    result.root = mergeWithoutErrors(
+      a.root, b.root, a.size, b.size, ChampUnion, KeepRight(), result.size
+    )
   else:
-    result.root =
-      mergeChamp(b.root, a.root, b.size, a.size, false, KeepRight(), result.size)
+    result.root = mergeWithoutErrors(
+      b.root, a.root, b.size, a.size, ChampUnion, KeepRight(), result.size
+    )
 
 proc `*`*[T](a, b: TrieSet[T]): TrieSet[T] =
   ## Intersection, sharing common branches. Equal elements come from the
   ## smaller operand, or from `a` on a tie.
+  result = TrieSet[T]()
   if a.size <= b.size:
-    result.root =
-      mergeChamp(b.root, a.root, b.size, a.size, true, KeepRight(), result.size)
+    result.root = mergeWithoutErrors(
+      b.root, a.root, b.size, a.size, ChampIntersection, KeepRight(), result.size
+    )
   else:
-    result.root =
-      mergeChamp(a.root, b.root, a.size, b.size, true, KeepRight(), result.size)
+    result.root = mergeWithoutErrors(
+      a.root, b.root, a.size, b.size, ChampIntersection, KeepRight(), result.size
+    )
 
 proc `-`*[T](a, b: TrieSet[T]): TrieSet[T] =
   ## Difference: elements of `a` not in `b`.
@@ -157,5 +163,5 @@ proc `$`*[T](s: TrieSet[T]): string =
     if not first:
       result.add ", "
     first = false
-    result.addQuoted e.key
+    result.addStoredQuoted e.key
   result.add "}"

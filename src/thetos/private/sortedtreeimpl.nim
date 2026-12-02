@@ -20,14 +20,24 @@ type
     root: AvlLink[K, V]
     size: int
 
+proc avlValue[T](link: Box[T]): lent T {.inline.} =
+  # All callers have checked the link or follow a required AVL child or entry.
+  when defined(nimony):
+    nonEmptyBoxValue(link)
+  else:
+    link[]
+
 proc avlHeight[K, V](root: AvlLink[K, V]): int {.inline.} =
-  if root.isEmpty: 0 else: root[].height
+  if root.isEmpty:
+    0
+  else:
+    avlValue(root).height
 
 proc branch[K, V](
     entry: Box[SortedEntry[K, V]], left, right: AvlLink[K, V]
 ): AvlLink[K, V] =
   # Nim 2.2 needs a concrete local when boxing a recursive generic node.
-  var node: AvlNode[K, V]
+  var node = AvlNode[K, V]()
   node.entry = entry
   node.left = left
   node.right = right
@@ -41,20 +51,20 @@ proc balanced[K, V](
   # invariant with a single or double rotation at this level.
   let delta = avlHeight(left) - avlHeight(right)
   if delta > 1:
-    let a {.cursor.} = left[]
+    let a {.cursor.} = avlValue(left)
     if avlHeight(a.left) >= avlHeight(a.right):
       return branch(a.entry, a.left, branch(entry, a.right, right))
-    let pivot {.cursor.} = a.right[]
+    let pivot {.cursor.} = avlValue(a.right)
     return branch(
       pivot.entry,
       branch(a.entry, a.left, pivot.left),
       branch(entry, pivot.right, right),
     )
   if delta < -1:
-    let a {.cursor.} = right[]
+    let a {.cursor.} = avlValue(right)
     if avlHeight(a.right) >= avlHeight(a.left):
       return branch(a.entry, branch(entry, left, a.left), a.right)
-    let pivot {.cursor.} = a.left[]
+    let pivot {.cursor.} = avlValue(a.left)
     return branch(
       pivot.entry,
       branch(entry, left, pivot.left),
@@ -63,7 +73,7 @@ proc balanced[K, V](
   branch(entry, left, right)
 
 proc newSortedEntry[K, V](key: K, value: var V): Box[SortedEntry[K, V]] =
-  var entry: SortedEntry[K, V]
+  var entry = SortedEntry[K, V]()
   resetOnError(entry):
     entry.key = key
     entry.value = move(value)
@@ -76,8 +86,8 @@ proc withSortedEntry[K, V](
   if root.isEmpty:
     added = true
     return branch(newSortedEntry(key, value), root, root)
-  let n {.cursor.} = root[]
-  let old {.cursor.} = n.entry[]
+  let n {.cursor.} = avlValue(root)
+  let old {.cursor.} = avlValue(n.entry)
   if key < old.key:
     let left = withSortedEntry(n.left, key, value, added)
     when V is NoSortedValue:
@@ -106,7 +116,7 @@ proc setSortedEntry[K, V](tree: var SortedTree[K, V], key: K, value: sink V) =
 proc removeFirst[K, V](
     root: AvlLink[K, V], first: var Box[SortedEntry[K, V]]
 ): AvlLink[K, V] =
-  let n {.cursor.} = root[]
+  let n {.cursor.} = avlValue(root)
   if n.left.isEmpty:
     first = n.entry
     return n.right
@@ -117,9 +127,9 @@ proc withoutSortedEntry[K, V](
 ): AvlLink[K, V] =
   mixin `<`
   if root.isEmpty:
-    return
-  let n {.cursor.} = root[]
-  let old {.cursor.} = n.entry[]
+    return root
+  let n {.cursor.} = avlValue(root)
+  let old {.cursor.} = avlValue(n.entry)
   if key < old.key:
     let left = withoutSortedEntry(n.left, key, removed)
     return
@@ -139,7 +149,7 @@ proc withoutSortedEntry[K, V](
     return n.right
   if n.right.isEmpty:
     return n.left
-  var successor: Box[SortedEntry[K, V]]
+  var successor = Box[SortedEntry[K, V]]()
   let right = removeFirst(n.right, successor)
   balanced(successor, n.left, right)
 
@@ -152,21 +162,21 @@ proc delSortedEntry[K, V](tree: var SortedTree[K, V], key: K) =
 
 proc nodePtr[K, V](root: AvlLink[K, V]): ptr AvlNode[K, V] {.inline.} =
   if root.isEmpty:
-    nil
-  else:
-    unsafeAddr root[]
+    return nil
+  unsafeAddr avlValue(root)
 
 proc findSorted[K, V](
-    root: AvlLink[K, V], key: K, atLeast: static bool
+    root: AvlLink[K, V], key: K, atLeast: bool
 ): ptr SortedEntry[K, V] =
   mixin `<`
+  result = nil
   var n = nodePtr(root)
   while n != nil:
-    let e = unsafeAddr n.entry[]
+    let e = unsafeAddr avlValue(n.entry)
     if e.key < key:
       n = nodePtr(n.right)
     elif key < e.key:
-      when atLeast:
+      if atLeast:
         result = e
       n = nodePtr(n.left)
     else:
@@ -189,7 +199,7 @@ proc seek[K, V](cursor: var AvlCursor[K, V], first: ptr AvlNode[K, V], low: K) =
   mixin `<`
   var n = first
   while n != nil:
-    if n.entry[].key < low:
+    if avlValue(n.entry).key < low:
       n = nodePtr(n.right)
     else:
       cursor.path[cursor.count] = n
@@ -200,21 +210,23 @@ proc nextEntry[K, V](cursor: var AvlCursor[K, V]): ptr SortedEntry[K, V] =
   dec cursor.count
   let n = cursor.path[cursor.count]
   cursor.descendLeft(nodePtr(n.right))
-  unsafeAddr n.entry[]
+  unsafeAddr avlValue(n.entry)
 
-iterator sortedEntries[K, V](tree: SortedTree[K, V]): lent SortedEntry[K, V] =
+iterator sortedEntries[K, V](
+    tree: SortedTree[K, V]
+): lent SortedEntry[K, V] {.canHaveSideEffects.} =
   let keep = `=dup`(tree.root)
-  var cursor: AvlCursor[K, V]
+  var cursor = AvlCursor[K, V]()
   cursor.descendLeft(nodePtr(keep))
   while cursor.count != 0:
     yield cursor.nextEntry()[]
 
 iterator sortedRange[K, V](
     tree: SortedTree[K, V], low, high: K
-): lent SortedEntry[K, V] =
+): lent SortedEntry[K, V] {.canHaveSideEffects.} =
   mixin `<`
   let keep = `=dup`(tree.root)
-  var cursor: AvlCursor[K, V]
+  var cursor = AvlCursor[K, V]()
   cursor.seek(nodePtr(keep), low)
   while cursor.count != 0:
     let e = cursor.nextEntry()
@@ -227,7 +239,7 @@ proc equalSorted[K, V](a, b: SortedTree[K, V]): bool =
   if a.size != b.size:
     return false
   let keep = `=dup`(b.root)
-  var right: AvlCursor[K, V]
+  var right = AvlCursor[K, V]()
   right.descendLeft(nodePtr(keep))
   for x in sortedEntries(a):
     let y = right.nextEntry()

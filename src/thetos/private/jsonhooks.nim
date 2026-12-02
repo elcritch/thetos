@@ -21,7 +21,7 @@ type
 func initToJsonOptions*(): ToJsonOptions =
   ToJsonOptions(enumMode: joptEnumOrd)
 
-proc parseJson*(text: string): JsonNode =
+proc parseJson*(text: string): JsonNode {.canRaise.} =
   parseJsonValue(text)
 
 proc newJNull*(): JsonNode =
@@ -45,39 +45,48 @@ proc newJArray*(): JsonNode =
 proc newJObject*(): JsonNode =
   initJsonObject()
 
-proc add*(node: var JsonNode, item: sink JsonNode) =
+proc add*(node: var JsonNode, item: sink JsonNode) {.canRaise.} =
   requireKind(node.kind, JArray)
   node.elements.add(item)
 
-proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue
-proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions())
-proc jsonTo*[T](node: JsonValue, target: typedesc[T], opt = Joptions()): T =
-  ## Decodes a JSON value, consulting hooks for each nested type.
-  fromJson(result, node, opt)
+proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.}
+proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.}
+proc jsonTo*[T](node: JsonValue, target: typedesc[T], opt = Joptions()): T {.canRaise.}
+
+when defined(nimony):
+  proc toJson*(value: nil cstring, opt = initToJsonOptions()): JsonValue =
+    if value == nil:
+      newJNull()
+    else:
+      newJString($value)
 
 type
   JsonSequence[T] =
-    TrieVec[T] | FlexVec[T] | FlexDeque[T] | TrieSet[T] | SortedSet[T] |
-    local.SortedSet[T] | local.TrieVec[T] | local.FlexVec[T] | local.FlexDeque[T] |
-    local.TrieSet[T] | PriorityQueue[T] | local.PriorityQueue[T] | HashSet[T] |
-    OrderedSet[T]
+    TrieVec[T] | FlexVec[T] | FlexDeque[T] | local.TrieVec[T] | local.FlexVec[T] |
+    local.FlexDeque[T]
+  JsonSet[T] = TrieSet[T] | SortedSet[T] | local.TrieSet[T] | local.SortedSet[T]
+  JsonQueue[T] = PriorityQueue[T] | local.PriorityQueue[T]
   JsonMap[K, V] =
     TrieMap[K, V] | local.TrieMap[K, V] | SortedMap[K, V] | local.SortedMap[K, V] |
     Table[K, V] | OrderedTable[K, V]
   JsonPairMap[K, V] =
     OrderedMap[K, V] | local.OrderedMap[K, V] | TrieMultiMap[K, V] |
     local.TrieMultiMap[K, V]
+  JsonOrderedMap[K, V] = OrderedMap[K, V] | local.OrderedMap[K, V]
+  JsonMultiMap[K, V] = TrieMultiMap[K, V] | local.TrieMultiMap[K, V]
   JsonStringKey = string | ImmStr | FlexStr | local.ImmStr | local.FlexStr
 
-proc toJsonHook*(value: ImmStr | FlexStr | local.ImmStr | local.FlexStr): JsonNode =
+proc toJsonHook*[S: ImmStr | FlexStr | local.ImmStr | local.FlexStr](
+    value: S
+): JsonNode {.canRaise.} =
   when value is ImmStr:
     JsonNode(tag: JString, text: value)
   else:
     newJString($value)
 
-proc fromJsonHook*(
-    value: var (ImmStr | FlexStr | local.ImmStr | local.FlexStr), node: JsonNode
-) =
+proc fromJsonHook*[S: ImmStr | FlexStr | local.ImmStr | local.FlexStr](
+    value: var S, node: JsonNode
+) {.canRaise.} =
   let text = node.getImmStr
   when value is ImmStr:
     value = text
@@ -88,31 +97,72 @@ proc fromJsonHook*(
   else:
     value = local.toFlexStr($text)
 
-proc toJsonHook*[T](value: JsonSequence[T], opt = initToJsonOptions()): JsonNode =
-  result = newJArray()
+template encodeSequence(value, opt: untyped): JsonNode =
+  var encoded = newJArray()
   for item in items(value):
-    result.add(toJson(item, opt))
+    encoded.add(toJson(item, opt))
+  encoded
 
-proc fromJsonHook*[T](value: var JsonSequence[T], node: JsonNode, opt = Joptions()) =
-  var decoded: typeof(value)
-  when value is PriorityQueue[T] | local.PriorityQueue[T]:
-    requireKind(node.kind, JArray)
-    # An encoded queue is already in removal order. A prepended minimum
-    # wins a tie, so reverse insertion preserves its order among equal priorities.
-    for i in countdown(node.len - 1, 0):
-      decoded.push(jsonTo(node[i], T, opt))
-  else:
-    for item in node.items:
-      let element = jsonTo(item, T, opt)
-      when value is
-          TrieSet[T] | local.TrieSet[T] | SortedSet[T] | local.SortedSet[T] | HashSet[T] |
-          OrderedSet[T]:
-        decoded.incl(element)
-      else:
-        decoded.add(element)
+proc toJsonHook*[T; C: JsonSequence[T] | JsonSet[T] | JsonQueue[T]](
+    value: C, opt = initToJsonOptions()
+): JsonNode {.canRaise.} =
+  encodeSequence(value, opt)
+
+proc fromJsonHook*[T; C: JsonSequence[T]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
+  var decoded = default(C)
+  for item in node.items:
+    decoded.add(jsonTo(item, T, opt))
   value = decoded
 
-proc toJsonHook*[K, V](value: JsonMap[K, V], opt = initToJsonOptions()): JsonNode =
+proc fromJsonHook*[T; C: JsonQueue[T]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
+  requireKind(node.kind, JArray)
+  # An encoded queue is already in removal order. A prepended minimum
+  # wins a tie, so reverse insertion preserves its order among equal priorities.
+  var decoded = default(C)
+  for i in countdown(node.len - 1, 0):
+    decoded.push(jsonTo(node[i], T, opt))
+  value = decoded
+
+template decodeSet(value, node, element, opt: untyped) =
+  var decoded = default(typeof(value))
+  for item in node.items:
+    decoded.incl(jsonTo(item, element, opt))
+  value = decoded
+
+proc fromJsonHook*[T; C: JsonSet[T]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
+  decodeSet(value, node, T, opt)
+
+when defined(nimony):
+  proc toJsonHook*[T: Keyable](
+      value: HashSet[T], opt = initToJsonOptions()
+  ): JsonNode {.canRaise.} =
+    encodeSequence(value, opt)
+
+  proc fromJsonHook*[T: Keyable](
+      value: var HashSet[T], node: JsonNode, opt = Joptions()
+  ) {.canRaise.} =
+    decodeSet(value, node, T, opt)
+
+else:
+  proc toJsonHook*[T; S: HashSet[T] | OrderedSet[T]](
+      value: S, opt = initToJsonOptions()
+  ): JsonNode =
+    encodeSequence(value, opt)
+
+  proc fromJsonHook*[T; S: HashSet[T] | OrderedSet[T]](
+      value: var S, node: JsonNode, opt = Joptions()
+  ) =
+    decodeSet(value, node, T, opt)
+
+proc toJsonHook*[K, V; C: JsonMap[K, V]](
+    value: C, opt = initToJsonOptions()
+): JsonNode {.canRaise.} =
   when K is JsonStringKey:
     result = newJObject()
     for key, item in pairs(value):
@@ -122,8 +172,10 @@ proc toJsonHook*[K, V](value: JsonMap[K, V], opt = initToJsonOptions()): JsonNod
     for key, item in pairs(value):
       result.add(toJson((key, item), opt))
 
-proc fromJsonHook*[K, V](value: var JsonMap[K, V], node: JsonNode, opt = Joptions()) =
-  var decoded: typeof(value)
+proc fromJsonHook*[K, V; C: JsonMap[K, V]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
+  var decoded = default(typeof(value))
   when K is JsonStringKey:
     for key, item in node.pairs:
       decoded[jsonTo(JsonNode(tag: JString, text: key), K, opt)] = jsonTo(item, V, opt)
@@ -133,66 +185,80 @@ proc fromJsonHook*[K, V](value: var JsonMap[K, V], node: JsonNode, opt = Joption
       decoded[key] = item
   value = decoded
 
-proc toJsonHook*[K, V](value: JsonPairMap[K, V], opt = initToJsonOptions()): JsonNode =
+proc toJsonHook*[K, V; C: JsonPairMap[K, V]](
+    value: C, opt = initToJsonOptions()
+): JsonNode {.canRaise.} =
   result = newJArray()
   for key, item in pairs(value):
     result.add(toJson((key, item), opt))
 
-proc fromJsonHook*[K, V](
-    value: var JsonPairMap[K, V], node: JsonNode, opt = Joptions()
-) =
-  var decoded: typeof(value)
+proc fromJsonHook*[K, V; C: JsonOrderedMap[K, V]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
+  var decoded = default(typeof(value))
   for pair in node.items:
     let (key, item) = jsonTo(pair, (K, V), opt)
-    when value is OrderedMap[K, V] | local.OrderedMap[K, V]:
-      decoded[key] = item
-    else:
-      decoded.add(key, item)
+    decoded[key] = item
   value = decoded
 
-proc toJsonHook*[T](
-    value: TrieBag[T] | local.TrieBag[T], opt = initToJsonOptions()
-): JsonNode =
+proc fromJsonHook*[K, V; C: JsonMultiMap[K, V]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
+  var decoded = default(C)
+  for pair in node.items:
+    let (key, item) = jsonTo(pair, (K, V), opt)
+    decoded.add(key, item)
+  value = decoded
+
+proc toJsonHook*[T; C: TrieBag[T] | local.TrieBag[T]](
+    value: C, opt = initToJsonOptions()
+): JsonNode {.canRaise.} =
   result = newJArray()
   for item, count in pairs(value):
     result.add(toJson((item, count), opt))
 
-proc fromJsonHook*[T](
-    value: var (TrieBag[T] | local.TrieBag[T]), node: JsonNode, opt = Joptions()
-) =
-  var decoded: typeof(value)
+proc fromJsonHook*[T; C: TrieBag[T] | local.TrieBag[T]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
+  var decoded = default(typeof(value))
   for pair in node.items:
     let (item, count) = jsonTo(pair, (T, Positive), opt)
     if count > high(int) - decoded.len:
-      raise newException(ValueError, "TrieBag length exceeds high(int)")
+      invalidJson("TrieBag length exceeds high(int)")
     decoded.add(item, count)
   value = decoded
 
-proc toJsonHook*[T](value: Option[T], opt = initToJsonOptions()): JsonNode =
+proc toJsonHook*[T](
+    value: Option[T], opt = initToJsonOptions()
+): JsonNode {.canRaise.} =
   if value.isSome:
     toJson(value.get, opt)
   else:
     newJNull()
 
-proc fromJsonHook*[T](value: var Option[T], node: JsonNode, opt = Joptions()) =
+proc fromJsonHook*[T](
+    value: var Option[T], node: JsonNode, opt = Joptions()
+) {.canRaise.} =
   value =
     if node.kind == JNull:
-      none(T)
+      none[T]()
     else:
       some(jsonTo(node, T, opt))
 
-proc toJsonHook*[T](value: Box[T] | local.Box[T], opt = initToJsonOptions()): JsonNode =
+proc toJsonHook*[T; C: Box[T] | local.Box[T]](
+    value: C, opt = initToJsonOptions()
+): JsonNode {.canRaise.} =
   result = newJArray()
   if not value.isEmpty:
     result.add(toJson(value[], opt))
 
-proc fromJsonHook*[T](
-    value: var (Box[T] | local.Box[T]), node: JsonNode, opt = Joptions()
-) =
+proc fromJsonHook*[T; C: Box[T] | local.Box[T]](
+    value: var C, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
   requireKind(node.kind, JArray)
   case node.len
   of 0:
-    reset(value)
+    value = default(typeof(value))
   of 1:
     let item = jsonTo(node[0], T, opt)
     when value is Box[T]:
@@ -200,48 +266,135 @@ proc fromJsonHook*[T](
     else:
       value = local.box(item)
   else:
-    raise newException(ValueError, "Expected zero or one boxed value")
+    invalidJson("Expected zero or one boxed value")
 
-proc fieldKey(name: static string): lent ImmStr =
-  # A reflected field name is fixed at compile time and can share its bytes and hash.
-  let key {.global.} = toImmStr(name)
-  key
+when defined(nimony):
+  proc fieldKey(name: string): ImmStr =
+    toImmStr(name)
 
-proc caseFields(typ: NimNode): seq[NimNode] {.compileTime.} =
-  let impl = typ.getTypeImpl
-  if impl.kind == nnkObjectTy:
-    if impl[1].kind == nnkOfInherit:
-      result = caseFields(impl[1][0])
-    for field in impl[2]:
-      if field.kind == nnkRecCase:
-        result.add(field[0])
+  template isJsonDistinct[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isJsonObject[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isJsonRef[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isJsonNullableRef[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isJsonTuple[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isJsonSeq[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isJsonRange[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isJsonNil[T](t: typedesc[T]): bool =
+    false
 
-macro discriminants(T: typedesc): untyped =
-  var names: seq[string]
-  for field in caseFields(T.getTypeInst[1]):
-    names.add(field[0].strVal)
-  result = newLit(names)
+  template isNamedTuple[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template tupleLen[T](t: typedesc[T]): int {.plugin: "jsonreflection".}
+  template enumCandidates[T](t: typedesc[T]): untyped {.plugin: "jsonreflection".}
+  template hasDiscriminants[T](t: typedesc[T]): bool {.plugin: "jsonreflection".}
+  template isDiscriminant[T](
+    t: typedesc[T], name: static[string]
+  ): bool {.plugin: "jsonreflection".}
 
-macro initVariant(T: typedesc, previous, node, opt: typed): untyped =
-  result = nnkObjConstr.newTree(T)
-  for field in caseFields(T.getTypeInst[1]):
-    let key = newLit(field[0].strVal)
-    let oldTag = newDotExpr(previous, field[0])
-    let tag = quote:
-      (
-        if `node`.hasKey(`key`): jsonTo(`node`[`key`], typeof(`oldTag`), `opt`)
-        else: `oldTag`
-      )
-    result.add(nnkExprColonExpr.newTree(field[0], tag))
+  proc variantTag[T](
+      node: JsonValue, key: string, previous: T, opt: Joptions
+  ): T {.canRaise.} =
+    if node.hasKey(key):
+      jsonTo(node[key], T, opt)
+    else:
+      previous
 
-proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue =
+  template initVariant[T](
+    t: typedesc[T], previous: T, node: JsonValue, opt: Joptions, readTag: untyped
+  ): T {.plugin: "jsonreflection".}
+
+else:
+  template isJsonDistinct(T: typedesc): bool =
+    T is distinct
+
+  template isJsonObject(T: typedesc): bool =
+    T is object
+
+  template isJsonRef(T: typedesc): bool =
+    T is ref
+
+  template isJsonTuple(T: typedesc): bool =
+    T is tuple
+
+  template isJsonSeq(T: typedesc): bool =
+    T is seq
+
+  template isJsonRange(T: typedesc): bool =
+    false
+
+  template isJsonNil(T: typedesc): bool =
+    T is typeof(nil)
+
+  proc fieldKey(name: static string): lent ImmStr =
+    # A reflected field name is fixed at compile time and can share its bytes and hash.
+    let key {.global.} = toImmStr(name)
+    key
+
+  proc caseFields(typ: NimNode): seq[NimNode] {.compileTime.} =
+    let impl = typ.getTypeImpl
+    if impl.kind == nnkObjectTy:
+      if impl[1].kind == nnkOfInherit:
+        result = caseFields(impl[1][0])
+      for field in impl[2]:
+        if field.kind == nnkRecCase:
+          result.add(field[0])
+
+  macro discriminants(T: typedesc): untyped =
+    var names: seq[string]
+    for field in caseFields(T.getTypeInst[1]):
+      names.add(field[0].strVal)
+    result = newLit(names)
+
+  macro initVariant(T: typedesc, previous, node, opt: typed): untyped =
+    result = nnkObjConstr.newTree(T)
+    for field in caseFields(T.getTypeInst[1]):
+      let key = newLit(field[0].strVal)
+      let oldTag = newDotExpr(previous, field[0])
+      let tag = quote:
+        (
+          if `node`.hasKey(`key`): jsonTo(`node`[`key`], typeof(`oldTag`), `opt`)
+          else: `oldTag`
+        )
+      result.add(nnkExprColonExpr.newTree(field[0], tag))
+
+  template hasDiscriminants(T: typedesc): bool =
+    discriminants(T).len > 0
+
+  template isDiscriminant(T: typedesc, name: static[string]): bool =
+    name in discriminants(T)
+
+proc jsonTo*[T](
+    node: JsonValue, target: typedesc[T], opt = Joptions()
+): T {.canRaise.} =
+  ## Decodes a JSON value, consulting hooks for each nested type.
+  when defined(nimony):
+    when isJsonRef(T) and not isJsonNullableRef(T):
+      new(result)
+    else:
+      result = default(T)
+  fromJson(result, node, opt)
+
+proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
+  var matched = 0
+  for name, field in fieldPairs(dest):
+    when defined(nimony):
+      let member = node.get(name)
+    else:
+      let member = node.members.get(fieldKey(name))
+    if member.isSome:
+      inc matched
+      when not isDiscriminant(T, name):
+        fromJson(field, member.get, opt)
+    elif not opt.allowMissingKeys:
+      invalidJson("Missing JSON field " & name)
+  if not opt.allowExtraKeys and matched != node.len:
+    invalidJson("Unexpected JSON field")
+
+proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
   ## Prefers an options-aware hook, followed by a single-argument hook.
   mixin toJsonHook
   when T is JsonValue:
     if opt.jsonNodeMode == joptJsonNodeAsObject:
-      raise newException(
-        ValueError, "Persistent node internals cannot be serialized as fields"
-      )
+      invalidJson("Persistent node internals cannot be serialized as fields")
     result = value
   elif compiles(toJsonHook(value, opt)):
     result = toJsonHook(value, opt)
@@ -249,8 +402,11 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue =
     result = toJsonHook(value)
   elif T is json.JsonNode:
     result = toJson(toJsonValue(value), opt)
-  elif T is distinct:
-    result = toJson(value.distinctBase, opt)
+  elif isJsonDistinct(T):
+    when defined(nimony):
+      result = toJson(distinctBase(T)(value), opt)
+    else:
+      result = toJson(value.distinctBase, opt)
   elif T is bool:
     result = newJBool(value)
   elif T is enum:
@@ -258,7 +414,13 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue =
     of joptEnumOrd:
       result = newJInt(ord(value))
     of joptEnumSymbol:
-      result = newJString(symbolName(value))
+      when defined(nimony):
+        for (name, candidate) in enumCandidates(T):
+          if value == candidate:
+            return newJString(name)
+        invalidJson("Invalid " & $T & " value")
+      else:
+        result = newJString(symbolName(value))
     of joptEnumString:
       result = newJString($value)
   elif T is SomeUnsignedInt:
@@ -266,44 +428,45 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue =
       result = newJInt(BiggestInt(value))
     else:
       result = JsonNode(tag: JString, text: toImmStr($value), rawNumber: true)
-  elif T is SomeInteger or T is char:
+  elif T is SomeInteger or T is char or isJsonRange(T):
     result = newJInt(BiggestInt(value))
   elif T is SomeFloat:
-    case classify(value)
-    of fcNan:
+    if value != value:
       result = newJString("nan")
-    of fcInf:
+    elif value == T(Inf):
       result = newJString("inf")
-    of fcNegInf:
+    elif value == T(-Inf):
       result = newJString("-inf")
     else:
       result = newJFloat(value)
   elif T is string:
     result = newJString(value)
-  elif T is typeof(nil):
+  elif isJsonNil(T):
     result = newJNull()
   elif T is cstring:
+    result = newJNull()
     if value != nil:
       result = newJString($value)
-  elif T is ref:
-    if not value.isNil:
+  elif isJsonRef(T):
+    result = newJNull()
+    if value != nil:
       result = toJson(value[], opt)
-  elif T is seq | array | set:
+  elif isJsonSeq(T) or T is array or T is set:
     result = newJArray()
     for item in value:
       result.add(toJson(item, opt))
-  elif T is object or (T is tuple and isNamedTuple(T)):
+  elif isJsonObject(T) or (isJsonTuple(T) and isNamedTuple(T)):
     result = newJObject()
     for name, field in fieldPairs(value):
       result[fieldKey(name)] = toJson(field, opt)
-  elif T is tuple:
+  elif isJsonTuple(T):
     result = newJArray()
     for field in fields(value):
       result.add(toJson(field, opt))
   else:
     {.error: "Provide a persistent toJsonHook for this type".}
 
-proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) =
+proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} =
   ## Decodes directly from persistent storage. Missing fields can retain their values.
   mixin fromJsonHook
   when T is JsonValue:
@@ -314,41 +477,57 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) =
     fromJsonHook(value, node)
   elif T is json.JsonNode:
     value = toJsonNode(node)
-  elif T is distinct:
-    fromJson(value.distinctBase, node, opt)
+  elif isJsonDistinct(T):
+    when defined(nimony):
+      var decoded = distinctBase(T)(value)
+      fromJson(decoded, node, opt)
+      value = T(decoded)
+    else:
+      fromJson(value.distinctBase, node, opt)
   elif T is bool:
     value = node.getBool
   elif T is enum:
-    template candidates(): untyped =
-      when T is HoleyEnum:
-        enumutils.items(T)
-      else:
-        system.items(T)
+    when defined(nimony):
+      for (name, candidate) in enumCandidates(T):
+        if (node.kind == JInt and node.getInt == ord(candidate)) or
+            (node.kind == JString and (node.text == $candidate or node.text == name)):
+          value = candidate
+          return
+    else:
+      template candidates(): untyped =
+        when T is HoleyEnum:
+          enumutils.items(T)
+        else:
+          system.items(T)
 
-    for candidate in candidates:
-      if (node.kind == JInt and node.getInt == ord(candidate)) or (
-        node.kind == JString and
-        (node.text == $candidate or node.text == symbolName(candidate))
-      ):
-        value = candidate
-        return
-    raise newException(ValueError, "Invalid " & $T & " value")
+      for candidate in candidates:
+        if (node.kind == JInt and node.getInt == ord(candidate)) or (
+          node.kind == JString and
+          (node.text == $candidate or node.text == symbolName(candidate))
+        ):
+          value = candidate
+          return
+    invalidJson("Invalid " & $T & " value")
   elif T is SomeUnsignedInt:
-    var n: uint64
+    var n = 0'u64
     if node.isRawNumber:
-      n = parseBiggestUInt($node.text)
+      when defined(nimony):
+        if parseBiggestUInt(borrowBytes(node.text), n) != node.text.len:
+          invalidJson("Invalid unsigned integer")
+      else:
+        n = parseBiggestUInt($node.text)
     else:
       let signed = node.getInt
       if signed < 0:
-        raise newException(ValueError, "Negative unsigned integer")
+        invalidJson("Negative unsigned integer")
       n = uint64(signed)
     if n < uint64(low(T)) or n > uint64(high(T)):
-      raise newException(ValueError, "Integer out of range")
+      invalidJson("Integer out of range")
     value = T(n)
-  elif T is SomeInteger or T is char:
+  elif T is SomeInteger or T is char or isJsonRange(T):
     let n = node.getInt
     if n < BiggestInt(low(T)) or n > BiggestInt(high(T)):
-      raise newException(ValueError, "Integer out of range")
+      invalidJson("Integer out of range")
     value = T(n)
   elif T is SomeFloat:
     if node.kind == JString:
@@ -360,70 +539,73 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) =
       of "-inf":
         value = T(-Inf)
       else:
-        raise newException(ValueError, "Invalid floating point value")
+        invalidJson("Invalid floating point value")
     else:
       value = T(node.getFloat)
   elif T is string:
     value = node.getStr
-  elif T is ref:
+  elif isJsonRef(T):
     if node.kind == JNull:
-      value = nil
+      when defined(nimony):
+        when isJsonNullableRef(T):
+          value = nil
+        else:
+          invalidJson("Expected a non-null reference")
+      else:
+        value = nil
     else:
-      var decoded: T
+      when defined(nimony):
+        type Value = typeof(value[])
+        var decoded: ref Value
+      else:
+        var decoded: T
       new(decoded)
       fromJson(decoded[], node, opt)
       value = decoded
-  elif T is seq:
+  elif isJsonSeq(T):
     requireKind(node.kind, JArray)
     var decoded = newSeqOfCap[typeof(value[0])](node.len)
     for item in node.items:
       decoded.add(jsonTo(item, typeof(value[0]), opt))
     value = decoded
   elif T is set:
-    var decoded: T
+    var decoded = default(T)
     for item in node.items:
-      decoded.incl(jsonTo(item, elementType(value), opt))
+      when defined(nimony):
+        type Element = typeof(items(value))
+        decoded.incl(jsonTo(item, Element, opt))
+      else:
+        decoded.incl(jsonTo(item, elementType(value), opt))
     value = decoded
   elif T is array:
     requireKind(node.kind, JArray)
     if value.len != node.len:
-      raise newException(ValueError, "Wrong array length")
+      invalidJson("Wrong array length")
     var index = 0
     for field in value.mitems:
       fromJson(field, node[index], opt)
       inc index
-  elif T is object or (T is tuple and isNamedTuple(T)):
+  elif isJsonObject(T) or (isJsonTuple(T) and isNamedTuple(T)):
     requireKind(node.kind, JObject)
-    const tags = discriminants(T)
-    template readFields(dest: untyped) =
-      var matched = 0
-      for name, field in fieldPairs(dest):
-        let member = node.members.get(fieldKey(name))
-        if member.isSome:
-          inc matched
-          when name notin tags:
-            fromJson(field, member.get, opt)
-        elif not opt.allowMissingKeys:
-          raise newException(ValueError, "Missing JSON field " & name)
-      if not opt.allowExtraKeys and matched != node.len:
-        raise newException(ValueError, "Unexpected JSON field")
-
-    when tags.len == 0:
-      readFields(value)
+    when not hasDiscriminants(T):
+      readFields(value, node, opt)
     else:
-      var decoded = initVariant(T, value, node, opt)
+      when defined(nimony):
+        var decoded = initVariant(T, value, node, opt, variantTag)
+      else:
+        var decoded = initVariant(T, value, node, opt)
       if opt.allowMissingKeys:
         for name, field in fieldPairs(decoded):
-          when name notin tags:
+          when not isDiscriminant(T, name):
             for oldName, oldField in fieldPairs(value):
               when name == oldName:
                 field = oldField
-      readFields(decoded)
+      readFields(decoded, node, opt)
       value = decoded
-  elif T is tuple:
+  elif isJsonTuple(T):
     requireKind(node.kind, JArray)
     if node.len != tupleLen(T):
-      raise newException(ValueError, "Wrong tuple length")
+      invalidJson("Wrong tuple length")
     var i = 0
     for field in fields(value):
       fromJson(field, node[i], opt)
@@ -431,53 +613,75 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) =
   else:
     {.error: "Provide a persistent fromJsonHook for this type".}
 
-proc `%`*[T](value: T): JsonNode =
+proc `%`*[T](value: T): JsonNode {.canRaise.} =
   toJson(value)
 
-proc `%`*(value: typeof(nil)): JsonNode =
-  newJNull()
+when defined(nimony):
+  proc `%`*(value: nil cstring): JsonNode =
+    toJson(value)
 
-macro `%*`*(value: untyped): untyped =
-  ## Builds persistent JSON from nested object and array literals.
-  proc literal(expr: NimNode): NimNode =
-    case expr.kind
-    of nnkTableConstr:
-      let fields = newNimNode(nnkBracket)
-      for pair in expr:
-        fields.add(nnkTupleConstr.newTree(pair[0], literal(pair[1])))
-      result = newCall(bindSym"initJsonObject", fields)
-    of nnkCurly:
-      expr.expectLen(0)
-      result = newCall(bindSym"newJObject")
-    of nnkBracket:
-      let elements = newNimNode(nnkBracket)
-      for item in expr:
-        elements.add(literal(item))
-      result = newCall(bindSym"initJsonArray", elements)
-    of nnkNilLit:
-      result = newCall(bindSym"newJNull")
-    of nnkPar:
-      if expr.len == 1:
-        result = literal(expr[0])
+else:
+  proc `%`*(value: typeof(nil)): JsonNode =
+    newJNull()
+
+when defined(nimony):
+  template jsonLiteral(
+    value, arrayValue, objectValue, emptyObject, nullValue, scalar: untyped
+  ): untyped {.plugin: "jsonreflection".}
+
+  template `%*`*(value: untyped): untyped =
+    ## Builds persistent JSON from nested object and array literals.
+    jsonLiteral(value, initJsonArray, initJsonObject, newJObject, newJNull, toJson)
+
+else:
+  macro `%*`*(value: untyped): untyped =
+    ## Builds persistent JSON from nested object and array literals.
+    proc literal(expr: NimNode): NimNode =
+      case expr.kind
+      of nnkTableConstr:
+        let fields = newNimNode(nnkBracket)
+        for pair in expr:
+          fields.add(nnkTupleConstr.newTree([pair[0], literal(pair[1])]))
+        result = newCall(bindSym("initJsonObject"), [fields])
+      of nnkCurly:
+        expr.expectLen(0)
+        result = newCall(bindSym("newJObject"))
+      of nnkBracket:
+        let elements = newNimNode(nnkBracket)
+        for item in expr:
+          elements.add(literal(item))
+        result = newCall(bindSym("initJsonArray"), [elements])
+      of nnkNilLit:
+        result = newCall(bindSym("newJNull"))
+      of nnkPar:
+        if expr.len == 1:
+          result = literal(expr[0])
+        else:
+          result = newCall(bindSym("%"), [expr])
       else:
-        result = newCall(bindSym"%", expr)
-    else:
-      result = newCall(bindSym"%", expr)
+        result = newCall(bindSym("%"), [expr])
 
-  result = literal(value)
+    result = literal(value)
 
-proc toJsonHook*(value: StringTableRef, opt = initToJsonOptions()): JsonNode =
-  if value.isNil:
+proc toJsonHook*(
+    value: StringTableRef, opt = initToJsonOptions()
+): JsonNode {.canRaise.} =
+  if value == nil:
     return newJNull()
   var entries = newJObject()
   for key, item in value:
     entries[key] = newJString(item)
   result = initJsonObject([("mode", newJString($value.mode)), ("table", entries)])
 
-proc fromJsonHook*(value: var StringTableRef, node: JsonNode, opt = Joptions()) =
+proc fromJsonHook*(
+    value: var StringTableRef, node: JsonNode, opt = Joptions()
+) {.canRaise.} =
   if node.kind == JNull:
-    value = nil
-    return
+    when defined(nimony):
+      invalidJson("StringTableRef cannot hold null")
+    else:
+      value = nil
+      return
   var decoded = newStringTable(jsonTo(node["mode"], StringTableMode, opt))
   for key, item in node["table"].pairs:
     decoded[$key] = item.getStr

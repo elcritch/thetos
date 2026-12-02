@@ -13,11 +13,21 @@ runnableExamples:
   assert newer.erase("nim", 3)["nim"] == @[5, 3]
   assert tags["nim"] == @[3]
 
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+
 import std/[bitops, hashes]
 import ./[box, flexvec]
-from ./box {.all.} as boxes import writableBox
-from ./flexvec {.all.} as tree import MultiEntry, MultiKey, entriesBetween, nextKeyStart
+when defined(nimony):
+  from ./private/nimonybox import writableBox
+  from ./private/nimonyflexvec import
+    MultiEntry, MultiKey, entriesBetween, nextKeyStart, multiBoxValue
+else:
+  from ./box {.all.} as boxes import writableBox
+  from ./flexvec {.all.} as tree import
+    MultiEntry, MultiKey, entriesBetween, nextKeyStart, multiBoxValue
 import ./private/core
+include ./private/compat2
 
 type RcCount = DefaultRc
 

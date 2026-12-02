@@ -1,15 +1,15 @@
 # Included by `thetos/immstr` and `thetos/local`; not a module.
-# The including module imports `std/[atomics, hashes, unicode]` and `private/core`,
+# The including module imports hashing, Unicode, atomic and runtime helpers
 # and declares `RcCount`, the type of each node's `rc`.
 
-when defined(c) or defined(cpp) or defined(objc):
+when not defined(nimony) and (defined(c) or defined(cpp) or defined(objc)):
   from system/ansi_c import c_memchr
 
 type
   ImmStrNode = object
     rc*: RcCount # exported for the generic refcount helpers in core
     len: int
-    hash: Atomic[int] ## cached on first use; 0 until then
+    hash: Atomic[Hash] ## cached on first use; 0 until then
     data: UncheckedArray[char] ## `len` bytes followed by a NUL terminator.
 
   ImmStr* = object
@@ -18,7 +18,11 @@ type
     node: ptr ImmStrNode
 
 template strBytes(n: ptr ImmStrNode): ptr UncheckedArray[char] =
-  addr n.data
+  when defined(nimony):
+    # Convert the address of the flexible array member to an element pointer.
+    cast[ptr UncheckedArray[char]](addr n.data)
+  else:
+    addr n.data
 
 proc `=destroy`*(s: ImmStr) =
   if s.node != nil and dropRef(s.node):
@@ -30,7 +34,10 @@ proc `=wasMoved`*(s: var ImmStr) =
 proc `=dup`*(s: ImmStr): ImmStr =
   if s.node != nil:
     retain(s.node)
-  result.node = s.node
+  when defined(nimony):
+    result = ImmStr(node: s.node)
+  else:
+    result.node = s.node
 
 proc `=copy`*(dst: var ImmStr, src: ImmStr) =
   if src.node != nil:
@@ -48,12 +55,12 @@ proc newImmStrNode(len: int): ptr ImmStrNode =
 proc toImmStr*(s: openArray[char]): ImmStr =
   ## Copies `s` (a `string` or any `openArray[char]`) into an `ImmStr`.
   if s.len == 0:
-    return
+    return ImmStr()
   let n = newImmStrNode(s.len)
   copyMem(n.strBytes, unsafeAddr s[0], s.len)
-  result.node = n
+  result = ImmStr(node: n)
 
-proc len*(s: ImmStr): int {.inline.} =
+func len*(s: ImmStr): int {.inline.} =
   ## Length in bytes. See `runeLen` for the number of UTF-8 code points.
   if s.node == nil: 0 else: s.node.len
 
@@ -66,14 +73,8 @@ proc low*(s: ImmStr): int {.inline.} =
 proc isEmpty*(s: ImmStr): bool {.inline.} =
   s.node == nil
 
-{.push experimental: "views".}
-proc toOpenArray*(s: ImmStr): openArray[char] {.inline.} =
-  ## A read-only view of the bytes, valid while the owner is alive.
-  if s.node == nil:
-    return "".toOpenArray(0, -1)
-  return s.node.strBytes.toOpenArray(0, s.node.len - 1)
-
-{.pop.}
+template toOpenArray*(s: ImmStr): untyped =
+  {.error: "ImmStr.toOpenArray was removed. Use items or copy the string with $.".}
 
 proc `[]`*(s: ImmStr, i: Natural): char {.inline.} =
   ## Byte `i`.
@@ -82,7 +83,13 @@ proc `[]`*(s: ImmStr, i: Natural): char {.inline.} =
   s.node.strBytes[i]
 
 proc `[]`*(s: ImmStr, i: BackwardsIndex): char {.inline.} =
-  s[s.len - int(i)]
+  let index = s.len - int(i)
+  when defined(nimony):
+    if index < 0:
+      raiseIndex(index, s.len)
+    s[Natural(index)]
+  else:
+    s[index]
 
 proc `[]`*[U, V: Ordinal](s: ImmStr, x: HSlice[U, V]): ImmStr =
   ## Bytes `x.a .. x.b` (`^i` allowed) as a new string. Keep slice bounds
@@ -90,26 +97,36 @@ proc `[]`*[U, V: Ordinal](s: ImmStr, x: HSlice[U, V]): ImmStr =
   let a = (when U is BackwardsIndex: s.len - int(x.a) else: int(x.a))
   let b = (when V is BackwardsIndex: s.len - int(x.b) else: int(x.b))
   if b < a:
-    return
+    return ImmStr()
   if a < 0 or a >= s.len:
     raiseIndex(a, s.len)
   if b >= s.len:
     raiseIndex(b, s.len)
   toImmStr(toOpenArray(s.node.strBytes, a, b))
 
-proc toCString*(s: ImmStr): cstring =
-  ## A read-only, NUL-terminated view of the bytes, without copying. Valid while `s`
-  ## is alive.
+func toCString*(s: ImmStr): cstring {.inline.} =
+  ## Borrows a NUL-terminated C pointer. Keep `s` alive and treat the bytes as read-only.
   if s.node == nil:
     cstring("")
   else:
     cast[cstring](s.node.strBytes)
 
+template borrowBytes(s: ImmStr): untyped =
+  # For internal calls that read the bytes while the owner remains alive.
+  system.toOpenArray(cast[ptr UncheckedArray[char]](toCString(s)), 0, s.len - 1)
+
 proc `$`*(s: ImmStr): string =
   ## Copies the bytes into a Nim `string`.
-  result = newString(s.len)
-  if s.len > 0:
-    copyMem(addr result[0], s.node.strBytes, s.len)
+  when defined(nimony):
+    result = ""
+    if s.len > 0:
+      let dest = beginStore(result, s.len)
+      copyMem(dest, s.node.strBytes, s.len)
+      endStore(result)
+  else:
+    result = newString(s.len)
+    if s.len > 0:
+      copyMem(addr result[0], s.node.strBytes, s.len)
 
 iterator items*(s: ImmStr): char =
   let keep = s # keep the bytes alive even if `s` is reassigned
@@ -127,17 +144,17 @@ iterator runes*(s: ImmStr): Rune =
   var i = 0
   while i < keep.len:
     var r: Rune
-    fastRuneAt(toOpenArray(keep), i, r, true)
+    fastRuneAt(borrowBytes(keep), i, r, true)
     yield r
 
 proc runeLen*(s: ImmStr): int =
   ## Number of UTF-8 code points.
-  runeLen(toOpenArray(s))
+  runeLen(borrowBytes(s))
 
 proc validateUtf8*(s: ImmStr): int =
   ## The byte index of the first invalid UTF-8 sequence, or -1 if `s` is
   ## valid UTF-8.
-  validateUtf8(toOpenArray(s))
+  validateUtf8(borrowBytes(s))
 
 proc hash*(s: ImmStr): Hash =
   ## Computed on first use and cached. Equal to `hash` of the same `string`.
@@ -146,9 +163,15 @@ proc hash*(s: ImmStr): Hash =
   var h = s.node.hash.load(moRelaxed)
   if h == 0:
     # Threads that race here compute and store the same value.
-    h = hash(toOpenArray(s.node.strBytes, 0, s.node.len - 1))
+    when defined(nimony):
+      # Use the same byte mixing as Nimony's native strings.
+      for i in 0 ..< s.node.len:
+        h = h !& uint(s.node.strBytes[i])
+      h = !$h
+    else:
+      h = hash(toOpenArray(s.node.strBytes, 0, s.node.len - 1))
     s.node.hash.store(h, moRelaxed)
-  Hash(h)
+  h
 
 proc cmp*(a, b: ImmStr): int =
   if a.node == b.node:
@@ -189,13 +212,13 @@ proc `<=`*(a, b: ImmStr): bool {.inline.} =
 proc concat(a, b: openArray[char]): ImmStr =
   let total = a.len + b.len
   if total == 0:
-    return
+    return ImmStr()
   let n = newImmStrNode(total)
   if a.len > 0:
     copyMem(n.strBytes, unsafeAddr a[0], a.len)
   if b.len > 0:
     copyMem(addr n.strBytes[a.len], unsafeAddr b[0], b.len)
-  result.node = n
+  result = ImmStr(node: n)
 
 proc `&`*(a, b: ImmStr): ImmStr =
   ## A new string holding `a` then `b`. O(len); see `FlexStr` for O(log n)
@@ -204,13 +227,13 @@ proc `&`*(a, b: ImmStr): ImmStr =
     return b
   if b.len == 0:
     return a
-  concat(toOpenArray(a), toOpenArray(b))
+  concat(borrowBytes(a), borrowBytes(b))
 
 proc `&`*(a: ImmStr, b: openArray[char]): ImmStr =
-  concat(toOpenArray(a), b)
+  concat(borrowBytes(a), b)
 
 proc `&`*(a: openArray[char], b: ImmStr): ImmStr =
-  concat(a, toOpenArray(b))
+  concat(a, borrowBytes(b))
 
 proc find*(s: ImmStr, c: char, start: Natural = 0): int =
   ## Byte index of the first `c` at or after `start`, or -1.
@@ -218,7 +241,7 @@ proc find*(s: ImmStr, c: char, start: Natural = 0): int =
   if start >= size:
     return -1
   let bytes = s.node.strBytes
-  when defined(c) or defined(cpp) or defined(objc):
+  when not defined(nimony) and (defined(c) or defined(cpp) or defined(objc)):
     let found = c_memchr(addr bytes[start], cint(c), csize_t(size - start))
     if found != nil:
       return cast[int](found) -% cast[int](bytes)

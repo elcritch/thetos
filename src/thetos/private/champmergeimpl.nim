@@ -2,6 +2,8 @@
 # children directly whenever all their entries come from one input.
 
 type
+  ChampUnion = object
+  ChampIntersection = object
   KeepRight = object # On matching keys take the right entry, including its key.
 
   MergeCounts[E] = object
@@ -26,7 +28,7 @@ proc champSize[E](node: ChampPtr[E]): int =
   for i in 0 ..< int(node.nchildren):
     result += champSize(node.childArr[i])
 
-proc writeEntry[E, F](dst: var E, right, left: ptr E, combine: F) {.inline.} =
+proc writeEntry[E, F](dst: var E, right, left: ptr E, combine: F) {.inline, canRaise.} =
   when F isnot KeepRight:
     if left != nil:
       dst.key = right.key
@@ -45,14 +47,14 @@ proc mergeDistinct[E](left, right: ptr E, shift: int): ChampPtr[E] =
   b = right[]
   mergeTwo(move(a), ha, move(b), hb, shift)
 
-proc mergeCollision[E, F](
-    a, b: ChampPtr[E], intersection: static bool, combine: F, counts: var MergeCounts[E]
-): ChampPtr[E] =
+proc mergeCollision[E, F, Mode](
+    a, b: ChampPtr[E], mode: typedesc[Mode], combine: F, counts: var MergeCounts[E]
+): ChampPtr[E] {.canRaise.} =
   mixin `==`
   let na = int(a.nentries)
   let nb = int(b.nentries)
   var matches = newSeq[int](nb) # index in a plus one, zero if absent
-  when not intersection:
+  when Mode is ChampUnion:
     var taken = newSeq[bool](na)
   var common = 0
   for j in 0 ..< nb:
@@ -65,25 +67,29 @@ proc mergeCollision[E, F](
           break
     if matches[j] != 0:
       inc common
-      when not intersection:
+      when Mode is ChampUnion:
         taken[matches[j] - 1] = true
   counts.matched += common
-  let size = (when intersection: common else: na + (nb - common))
+  let size = (when Mode is ChampIntersection: common
+  else: na + (nb - common))
   if size == 0:
-    return
+    return nil
   var fresh = allocChamp[E](size, 0)
   defer:
     release(fresh)
   fresh.nentries = 0
   for j, match in matches:
-    when intersection:
+    when Mode is ChampIntersection:
       if match == 0:
         continue
-    let left = (if match == 0: nil else: addr a.entryArr[match - 1])
     let i = int(fresh.nentries)
     inc fresh.nentries # cleanup includes a partially written entry
-    writeEntry(fresh.entryArr[i], addr b.entryArr[j], left, combine)
-  when not intersection:
+    let destination = addr fresh.entryArr[i]
+    if match == 0:
+      destination[] = b.entryArr[j]
+    else:
+      writeEntry(destination[], addr b.entryArr[j], addr a.entryArr[match - 1], combine)
+  when Mode is ChampUnion:
     for j, used in taken:
       if not used:
         let i = int(fresh.nentries)
@@ -91,23 +97,23 @@ proc mergeCollision[E, F](
         fresh.entryArr[i] = a.entryArr[j]
   result = move(fresh)
 
-proc mergeEntryAndNode[E, F](
+proc mergeEntryAndNode[E, F, Mode](
     slot: var MergeSlot[E],
     entry: ptr E,
     node: ChampPtr[E],
     entryOnRight: bool,
     shift: int,
-    intersection: static bool,
+    mode: typedesc[Mode],
     combine: F,
     counts: var MergeCounts[E],
-) =
+) {.canRaise.} =
   let h = keyHash(entry.key)
   let match = champFind(node, entry.key, h, shift)
   let right = (if match == nil or entryOnRight: entry else: match)
   let left = (if match == nil or entryOnRight: match else: entry)
   if match != nil:
     inc counts.matched
-  when intersection:
+  when Mode is ChampIntersection:
     if match != nil:
       slot.entry = right
   else:
@@ -115,18 +121,28 @@ proc mergeEntryAndNode[E, F](
     when F is KeepRight:
       if match != nil and not entryOnRight:
         return # the existing right subtree already contains the winning entry
-    var replacement: E
+    var replacement = default(E)
     resetOnError(replacement):
       writeEntry(replacement, right, left, combine)
       discard champInsert(slot.child, shift, h, move(replacement))
 
-proc mergeNodes[E, F](
+proc entryAtBit[E](node: ChampPtr[E], bit: uint32): ptr E {.inline.} =
+  if (node.datamap and bit) == 0:
+    return nil
+  addr node.entryArr[index(node.datamap, bit)]
+
+proc childAtBit[E](node: ChampPtr[E], bit: uint32): ChampPtr[E] {.inline.} =
+  if (node.nodemap and bit) == 0:
+    return nil
+  node.childArr[index(node.nodemap, bit)]
+
+proc mergeNodes[E, F, Mode](
     a, b: ChampPtr[E],
     shift: int,
-    intersection: static bool,
+    mode: typedesc[Mode],
     combine: F,
     counts: var MergeCounts[E],
-): ChampPtr[E] =
+): ChampPtr[E] {.canRaise.} =
   mixin `==`
   when F is KeepRight:
     if a == b:
@@ -134,68 +150,58 @@ proc mergeNodes[E, F](
       return shareChamp(b)
     counts.seenRight += int(b.nentries)
   if shift >= hashBits:
-    return mergeCollision(a, b, intersection, combine, counts)
+    return mergeCollision(a, b, mode, combine, counts)
 
-  var slots: array[32, MergeSlot[E]]
+  var slots = default(array[32, MergeSlot[E]])
   defer:
     for slot in slots:
       release(slot.child)
   let usedA = a.datamap or a.nodemap
   let usedB = b.datamap or b.nodemap
   var bits = usedA or usedB
-  var dataMap, nodeMap: uint32
+  var dataMap, nodeMap = 0'u32
   while bits != 0:
-    let pos = countTrailingZeroBits(bits)
+    let pos = firstSetBit(bits) - 1
     let bit = 1'u32 shl pos
     bits = bits and (bits - 1)
-    template slot(): untyped =
-      slots[pos]
-
-    template data(n): untyped =
-      (if (n.datamap and bit) == 0: nil
-      else: addr n.entryArr[index(n.datamap, bit)])
-
-    template child(n): untyped =
-      (if (n.nodemap and bit) == 0: nil
-      else: n.childArr[index(n.nodemap, bit)])
-
-    let ea = data(a)
-    let eb = data(b)
-    let ca = child(a)
-    let cb = child(b)
+    let ea = entryAtBit(a, bit)
+    let eb = entryAtBit(b, bit)
+    let ca = childAtBit(a, bit)
+    let cb = childAtBit(b, bit)
     when F is KeepRight:
       if cb != nil and ca == nil:
         counts.skippedRight.add(cb)
     if ea != nil and eb != nil:
       if ea == eb or ea.key == eb.key:
         inc counts.matched
-        slot.entry = eb
-        slot.previous = ea
-      elif not intersection:
-        slot.child = mergeDistinct(ea, eb, shift + champBits)
+        slots[pos].entry = eb
+        slots[pos].previous = ea
+      elif Mode is ChampUnion:
+        slots[pos].child = mergeDistinct(ea, eb, shift + champBits)
     elif ca != nil and cb != nil:
-      slot.child = mergeNodes(ca, cb, shift + champBits, intersection, combine, counts)
-      when intersection:
-        if slot.child != nil and slot.child.nchildren == 0 and slot.child.nentries == 1:
-          slot.entry = addr slot.child.entryArr[0]
+      slots[pos].child = mergeNodes(ca, cb, shift + champBits, mode, combine, counts)
+      when Mode is ChampIntersection:
+        if slots[pos].child != nil and slots[pos].child.nchildren == 0 and
+            slots[pos].child.nentries == 1:
+          slots[pos].entry = addr slots[pos].child.entryArr[0]
     elif ea != nil and cb != nil:
       mergeEntryAndNode(
-        slot, ea, cb, false, shift + champBits, intersection, combine, counts
+        slots[pos], ea, cb, false, shift + champBits, mode, combine, counts
       )
     elif eb != nil and ca != nil:
       mergeEntryAndNode(
-        slot, eb, ca, true, shift + champBits, intersection, combine, counts
+        slots[pos], eb, ca, true, shift + champBits, mode, combine, counts
       )
-    elif not intersection:
-      slot.entry = (if eb != nil: eb else: ea)
-      slot.child = shareChamp(if cb != nil: cb else: ca)
-    if slot.entry != nil:
+    elif Mode is ChampUnion:
+      slots[pos].entry = (if eb != nil: eb else: ea)
+      slots[pos].child = shareChamp(if cb != nil: cb else: ca)
+    if slots[pos].entry != nil:
       dataMap = dataMap or bit
-    elif slot.child != nil:
+    elif slots[pos].child != nil:
       nodeMap = nodeMap or bit
 
   if (dataMap or nodeMap) == 0:
-    return
+    return nil
   var fresh = allocChamp[E](countSetBits(dataMap), countSetBits(nodeMap))
   defer:
     release(fresh)
@@ -207,25 +213,26 @@ proc mergeNodes[E, F](
     if slot.entry != nil:
       let i = int(fresh.nentries)
       inc fresh.nentries
-      writeEntry(fresh.entryArr[i], slot.entry, slot.previous, combine)
+      let destination = addr fresh.entryArr[i]
+      writeEntry(destination[], slot.entry, slot.previous, combine)
     elif slot.child != nil:
       fresh.childArr[children] = move(slot.child)
       inc children
   result = move(fresh)
 
-proc mergeChamp[E, F](
+proc mergeChamp[E, F, Mode](
     a, b: ChampPtr[E],
     sizeA, sizeB: int,
-    intersection: static bool,
+    mode: typedesc[Mode],
     combine: F,
     size: var int,
-): ChampPtr[E] =
+): ChampPtr[E] {.canRaise.} =
   if a == nil or b == nil:
-    when not intersection:
+    when Mode is ChampUnion:
       size = sizeA + sizeB
       return shareChamp(if a == nil: b else: a)
     else:
-      return
+      return nil
   when F is KeepRight:
     if a == b:
       size = sizeB
@@ -236,8 +243,8 @@ proc mergeChamp[E, F](
   defer:
     release(a)
     release(b)
-  var counts: MergeCounts[E]
-  var fresh = mergeNodes(a, b, 0, intersection, combine, counts)
+  var counts = MergeCounts[E]()
+  var fresh = mergeNodes(a, b, 0, mode, combine, counts)
   defer:
     release(fresh)
   var onlyRight = sizeB - counts.matched
@@ -248,5 +255,23 @@ proc mergeChamp[E, F](
       onlyRight = counts.seenRight - counts.matched
       for n in counts.skippedRight:
         onlyRight += champSize(n)
-  size = (when intersection: sizeB - onlyRight else: sizeA + onlyRight)
+  size = (when Mode is ChampIntersection: sizeB - onlyRight
+  else: sizeA + onlyRight)
   result = move(fresh)
+
+proc mergeWithoutErrors[E, F, Mode](
+    a, b: ChampPtr[E],
+    sizeA, sizeB: int,
+    mode: typedesc[Mode],
+    combine: F,
+    size: var int,
+): ChampPtr[E] {.inline.} =
+  when defined(nimony):
+    # Nimony requires a fixed error ABI. Both KeepRight and the nonraising
+    # callback overload specialize mergeChamp without a source of errors.
+    try:
+      return mergeChamp(a, b, sizeA, sizeB, mode, combine, size)
+    except:
+      panic("unexpected error in structural merge")
+  else:
+    mergeChamp(a, b, sizeA, sizeB, mode, combine, size)

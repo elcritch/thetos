@@ -11,9 +11,15 @@ runnableExamples:
     window.add(x)
   assert window == @[2, 4]
 
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+
 import std/[hashes, options]
+when defined(nimony):
+  from ./private/nimonybox import nonEmptyBoxValue
 from ./box import Box, box, isEmpty, `[]`
 import ./private/core
+include ./private/compat2
 
 include ./private/sortedtreeimpl
 include ./private/sortedsetimpl

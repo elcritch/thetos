@@ -465,7 +465,7 @@ import thetos
 let name = toImmStr("wörld")
 let greeting = "hello, " & name               # builds a new ImmStr
 assert greeting.len == 13 and greeting.runeLen == 12   # bytes vs code points
-assert greeting.startsWith("hello") and greeting.find(name.toOpenArray) == 7
+assert greeting.startsWith("hello") and greeting.find($name) == 7
 assert $greeting[7 .. ^1] == "wörld"
 assert hash(name) == hash("wörld")             # same hash as the string
 
@@ -480,15 +480,19 @@ name uses the same lookup and avoids allocating a temporary key.
 
 Like `string`, an `ImmStr` holds bytes, so UTF-8 text works as usual:
 `len` and indexing count bytes, and `runes`, `runeLen` and `validateUtf8`
-work with code points. `toOpenArray` and `toCString` give read-only views
-of the bytes. Keep the owning `ImmStr` alive while using either view. Building a new string (`&`, slicing) copies; use
-`FlexStr` for long text that is edited often.
+work with code points. Use `items` to iterate over bytes or `$value` to make an
+independent string. `toCString` borrows a NUL-terminated C pointer. Keep the
+owning `ImmStr` alive and treat the C pointer as read-only. Building a new string
+(`&`, slicing) copies. Use `FlexStr` for long text that is edited often.
 
-Native builds use the platform's `memchr` for character and one-byte pattern
-searches.
+`ImmStr.toOpenArray()` was removed because experimental byte views could expose
+mutable access to shared storage.
+
+Nim's C-family backends use the platform's `memchr` for character and one-byte
+pattern searches.
 
 API: `toImmStr`, `len`, `[]` (also `^i` and slices), `isEmpty`,
-`toOpenArray`, `toCString`, `$`, `items`, `pairs`, `runes`, `runeLen`,
+`toCString`, `$`, `items`, `pairs`, `runes`, `runeLen`,
 `validateUtf8`, `&`, `find`, `contains`/`in`, `startsWith`, `endsWith`,
 `==`, `cmp`, `<`, `<=`, `hash`.
 
@@ -895,12 +899,42 @@ snapshots across processes on POSIX and Windows. See the
 
 ## Known limitations
 
-* If an element's `=copy` hook raises during `add(openArray)`, elements
+* On Nim 2, if an element's `=copy` hook raises during `add(openArray)`, elements
   already appended remain in the vector. Both `TrieVec` and `FlexVec`
   release partially copied elements and temporary nodes when a copy raises,
   including with plain reference counts.
 * thetos requires Nim 2.2.12 or later. Nim 2.2.10 can leak allocations when
   a copy raises during a vector update or `Atom.update`.
+
+## Nimony compatibility
+
+Use `import thetos` for the persistent collections, `Box`, `Atom`, and
+`AtomRef` on Nimony's C backend. The module-specific imports also work,
+including `thetos/local`, `thetos/jsonutils`, `thetos/shm/vecsnapshot`,
+and both lock modules. CI uses Nimony 0.6.5 at commit `7c20d20f7`.
+
+* Container elements must have nonraising `=copy` hooks, including their
+  nested fields. If a copy raises, behavior is undefined. The compiler can
+  continue with a partially copied value. [Nimony issue #3296](https://github.com/nim-lang/nimony/issues/3296)
+* Use nonraising `hash`, `==`, and `<` operators for keys and elements.
+  An `update` or `mergeWith` callback can raise. Declare a raising callback
+  with `{.raises.}` and handle or propagate the error at the call site.
+* `Box.copyWith` takes a named tuple literal on Nimony, for example
+  `config.copyWith((name: "prod", retries: 5))`. `boxAccessors(Config)`
+  generates the usual field getters.
+* `JsonParsingError` maps to Nimony's `ValueError` code. `toJsonNode`
+  returns an independent cursor-backed `std/json` node.
+* Direct calls such as `pushBack[string](v, s)` work. Nimony 0.6.5 can
+  fail during code generation when a partially specialized FlexVec proc
+  is assigned to a variable, such as `let append = flexvec.pushBack[string]`.
+
+Run the Nimony suite from the repository root.
+
+```sh
+for test in tests/nimony/t*.nim; do
+  nimony c -r --path:src -d:thetosTrackAllocs -d:thetosDebug "$test" || exit 1
+done
+```
 
 ## References
 

@@ -22,12 +22,15 @@ runnableExamples:
   assert b["two"] == 2
   assert "two" notin a
 
-import std/[bitops, hashes, options]
-import ./immstr
-import ./private/core
-export DiffKind
-
-type RcCount = DefaultRc
-
-include ./private/champimpl
-include ./private/triemapimpl
+when defined(nimony):
+  import ./private/nimonytriemap
+  export nimonytriemap except findWritableValue
+else:
+  import std/[bitops, hashes, options]
+  import ./immstr
+  import ./private/core
+  include ./private/compat2
+  export DiffKind
+  type RcCount = DefaultRc
+  include ./private/champimpl
+  include ./private/triemapimpl

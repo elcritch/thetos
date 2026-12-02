@@ -12,9 +12,16 @@ runnableExamples:
   assert stock.count("pear") == 2 and stock.count("lime") == 3
   assert stock.len == 5 and stock.keyCount == 2
 
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+
 import std/hashes
 import ./triemap
-from ./triemap {.all.} as maps import findWritableValue
-from ./private/core import resetOnError
+when defined(nimony):
+  from ./private/nimonytriemap import findWritableValue
+else:
+  from ./triemap {.all.} as maps import findWritableValue
+from ./private/core import raiseOverflow, resetOnError
 
+include ./private/compat2
 include ./private/triebagimpl

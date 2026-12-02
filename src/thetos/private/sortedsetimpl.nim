@@ -6,7 +6,7 @@ type SortedSet*[T] = object
 
 proc initSortedSet*[T](): SortedSet[T] =
   ## Returns an empty set.
-  discard
+  SortedSet[T]()
 
 proc len*[T](s: SortedSet[T]): int {.inline.} =
   s.tree.size
@@ -37,6 +37,7 @@ proc erase*[T](s: sink SortedSet[T], item: T): SortedSet[T] =
 
 proc toSortedSet*[T](items: openArray[T]): SortedSet[T] =
   ## Builds a set, retaining the first representative of each equivalence class.
+  result = SortedSet[T]()
   resetOnError(result):
     for item in items:
       result.incl(item)
@@ -46,14 +47,18 @@ proc lowerBound*[T](s: SortedSet[T], item: T): Option[T] =
   let keep = `=dup`(s.tree.root)
   let e = findSorted(keep, item, true)
   if e != nil:
-    result = option(ownedCopy(e.key))
+    result = storedOption(ownedCopy(e.key))
+  else:
+    result = none[T]()
 
-iterator items*[T](s: SortedSet[T]): lent T =
+iterator items*[T](s: SortedSet[T]): lent T {.canHaveSideEffects.} =
   ## Yields each item of a snapshot in ascending order.
   for e in sortedEntries(s.tree):
     yield e.key
 
-iterator itemsBetween*[T](s: SortedSet[T], low, high: T): lent T =
+iterator itemsBetween*[T](
+    s: SortedSet[T], low, high: T
+): lent T {.canHaveSideEffects.} =
   ## Yields items in the inclusive interval, in O(log n + k) for k results.
   for e in sortedRange(s.tree, low, high):
     yield e.key
@@ -81,6 +86,7 @@ proc `+`*[T](a, b: SortedSet[T]): SortedSet[T] =
 proc `*`*[T](a, b: SortedSet[T]): SortedSet[T] =
   ## Intersection, preserving representatives from `a`.
   let right = `=dup`(b.tree.root)
+  result = SortedSet[T]()
   resetOnError(result):
     for x in a:
       if findSorted(right, x, false) != nil:
@@ -106,5 +112,5 @@ proc `$`*[T](s: SortedSet[T]): string =
   for item in s:
     if result.len > 1:
       result.add ", "
-    result.addQuoted item
+    result.addStoredQuoted item
   result.add "}"

@@ -15,8 +15,12 @@ runnableExamples:
   assert v.len == 3 and w.len == 4
   assert v[0] == 10 and w[0] == 1
 
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+
 import std/[hashes, options]
 import ./private/core
+include ./private/compat2
 
 type RcCount = DefaultRc
 
