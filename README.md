@@ -867,7 +867,7 @@ snapshots across processes on POSIX and Windows. See the
 
 ## Known limitations
 
-* If an element's `=copy` hook raises during `add(openArray)`, elements
+* On Nim 2, if an element's `=copy` hook raises during `add(openArray)`, elements
   already appended remain in the vector. Both `TrieVec` and `FlexVec`
   release partially copied elements and temporary nodes when a copy raises,
   including with plain reference counts.
@@ -879,10 +879,12 @@ snapshots across processes on POSIX and Windows. See the
 Import `thetos/immstr`, `thetos/locks/spinlock`, and `thetos/locks/adaptivelock`
 directly on Nimony. These modules target the current Nimony nightly, tested
 with version 0.6.5 (`7c20d20f7`) on macOS arm64 using the C backend. The
-persistent collections and `import thetos` still require Nim 2. Their rollback
-code relies on errors from element copies reaching the caller. Nimony can
-drop those errors during assignment, including when a nested field's copy
-hook raises. [Nimony issue #3296](https://github.com/nim-lang/nimony/issues/3296)
+persistent collections and `import thetos` still require Nim 2.
+
+On Nimony, Thetos leaves the behavior of a container operation undefined if
+an element's `=copy` hook raises, including while copying a nested field.
+Nimony can let the operation continue with a partially copied value.
+[Nimony issue #3296](https://github.com/nim-lang/nimony/issues/3296)
 
 ```sh
 nimony c -r --path:src tests/nimony/tlocks.nim
