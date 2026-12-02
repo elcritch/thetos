@@ -879,7 +879,10 @@ snapshots across processes on POSIX and Windows. See the
 Import `thetos/immstr`, `thetos/locks/spinlock`, and `thetos/locks/adaptivelock`
 directly on Nimony. These modules target the current Nimony nightly, tested
 with version 0.6.5 (`7c20d20f7`) on macOS arm64 using the C backend. The
-persistent collections and `import thetos` still require Nim 2.
+persistent collections and `import thetos` still require Nim 2. Their rollback
+code relies on errors from element copies reaching the caller. Nimony can
+drop those errors during assignment, including when a nested field's copy
+hook raises. [Nimony issue #3296](https://github.com/nim-lang/nimony/issues/3296)
 
 ```sh
 nimony c -r --path:src tests/nimony/tlocks.nim

@@ -1,5 +1,5 @@
 ## Shared low-level helpers: raw shared allocation, reference counts and
-## bounds errors. Each node has an `rc` field for ownership tracking.
+## lookup errors. Each node has an `rc` field for ownership tracking.
 ##
 ## The reference count helpers pick their operations from the type of a
 ## node's `rc` field: `Atomic[int]` (or `Atomic[int64]`) uses atomic
@@ -11,6 +11,7 @@ when defined(nimony):
   {.feature: "untyped", feature: "lenientnils".}
 
 import ./atomicops
+include ./compat2
 
 const thetosAtomicRc* =
   when defined(nimony):
@@ -116,3 +117,11 @@ proc raiseIndex*(i, size: int) {.noinline, noreturn.} =
     panic(message)
   else:
     raise newException(IndexDefect, message)
+
+proc raiseKeyError*[K](key: K) {.noinline, noreturn, canRaise.} =
+  when defined(nimony):
+    raise KeyError
+  elif compiles($key):
+    raise newException(KeyError, "key not found: " & $key)
+  else:
+    raise newException(KeyError, "key not found")

@@ -30,12 +30,6 @@ type DiffKind* = enum ## What happened to a key between two versions, from `diff
   dkRemoved ## only in the first version
   dkChanged ## in both, with different values (maps only)
 
-proc raiseKeyError*[K](key: K) {.noinline, noreturn.} =
-  when compiles($key):
-    raise newException(KeyError, "key not found: " & $key)
-  else:
-    raise newException(KeyError, "key not found")
-
 proc mixHash*(h: Hash): uint64 {.inline.} =
   ## Spreads a user hash over 64 bits (murmur3 finalizer), so weak hashes
   ## (identity, multiples of 32, 32-bit hashes) still give balanced tries.

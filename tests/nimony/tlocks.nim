@@ -1,14 +1,13 @@
-import std/[assertions, rawthreads, syncio]
+import std/[assertions, rawthreads]
 import thetos/locks/[adaptivelock, spinlock]
+from thetos/private/runtime import raiseKeyError
+include thetos/private/compat2
 
 const updatesPerThread = 10_000
 
 type Counter[L] = object
   lock: L
   value: int
-
-proc failInCriticalSection() {.raises.} =
-  raise ValueError
 
 assert sizeof(AdaptiveLock) == 1
 
@@ -33,9 +32,9 @@ template checkLock(L: untyped) {.untyped.} =
     var caught = false
     try:
       withLock chooseLock(counter, evaluations):
-        failInCriticalSection()
+        raiseKeyError("missing")
     except ErrorCode as error:
-      assert error == ValueError
+      assert error == KeyError
       caught = true
     assert caught
     assert evaluations == 1
@@ -44,10 +43,7 @@ template checkLock(L: untyped) {.untyped.} =
 
     var workers {.noinit.}: array[4, RawThread]
     for i in 0 ..< workers.len:
-      try:
-        workers[i].create(increment, addr counter)
-      except:
-        quit 1
+      onRaiseQuit workers[i].create(increment, addr counter)
     for i in 0 ..< workers.len:
       workers[i].join()
     assert counter.value == workers.len * updatesPerThread

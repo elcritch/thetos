@@ -1,6 +1,7 @@
-import std/[assertions, hashes, rawthreads, syncio, unicode]
+import std/[assertions, hashes, rawthreads, unicode]
 import thetos/immstr
 from thetos/private/runtime import liveAllocations
+include thetos/private/compat2
 
 when compiles(toImmStr("abc").toOpenArray()):
   {.error: "ImmStr.toOpenArray should be unavailable on Nimony".}
@@ -41,10 +42,7 @@ proc checkStrings() =
     runes.add rune
   assert runes.len == 12 and runes[8] == Rune(0xF6)
   var worker {.noinit.}: RawThread
-  try:
-    worker.create(transform, addr shared)
-  except:
-    quit 1
+  onRaiseQuit worker.create(transform, addr shared)
   worker.join()
   assert $shared.output == "hello, wörld!"
 
