@@ -7,7 +7,7 @@ type TrieBag*[T] = object
 
 proc initTrieBag*[T](): TrieBag[T] =
   ## Returns an empty bag.
-  discard
+  TrieBag[T]()
 
 proc len*[T](b: TrieBag[T]): int {.inline.} =
   ## Total number of occurrences.
@@ -30,7 +30,7 @@ proc add*[T](b: var TrieBag[T], item: T, occurrences: Natural = 1) =
   if occurrences == 0:
     return
   if occurrences > high(int) - b.total:
-    raise newException(OverflowDefect, "TrieBag length exceeds high(int)")
+    raiseOverflow("TrieBag length exceeds high(int)")
   let entry = findWritableValue(b.counts, item)
   if entry == nil:
     b.counts[item] = occurrences
@@ -66,22 +66,23 @@ proc erase*[T](b: sink TrieBag[T], item: T, occurrences: Natural = 1): TrieBag[T
 
 proc toTrieBag*[T](items: openArray[T]): TrieBag[T] =
   ## Counts the occurrences of each input item.
+  result = TrieBag[T]()
   resetOnError(result):
     for item in items:
       result.add(item)
 
-iterator items*[T](b: TrieBag[T]): lent T =
+iterator items*[T](b: TrieBag[T]): lent T {.canHaveSideEffects.} =
   ## Yields each item once per occurrence, grouped in unspecified key order.
   for item, n in b.counts.pairs:
     for i in 0 ..< n:
       yield item
 
-iterator keys*[T](b: TrieBag[T]): lent T =
+iterator keys*[T](b: TrieBag[T]): lent T {.canHaveSideEffects.} =
   ## Yields each distinct item once.
   for item in b.counts.keys:
     yield item
 
-iterator pairs*[T](b: TrieBag[T]): (T, int) =
+iterator pairs*[T](b: TrieBag[T]): (T, int) {.canHaveSideEffects.} =
   ## Yields each distinct item with its positive count.
   for pair in b.counts.pairs:
     yield pair

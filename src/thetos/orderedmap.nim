@@ -6,16 +6,20 @@
 ## in O(1), with the same thread-sharing contract as `TrieMap`.
 
 runnableExamples:
-  import std/sequtils
-
   let tasks = toOrderedMap({"build": 1, "test": 2})
   let retry = tasks.put("build", 3)
-  assert toSeq(retry.values) == @[3, 2]
-  assert toSeq(retry.erase("build").put("build", 4).keys) == @["test", "build"]
-  assert tasks["build"] == 1
+  var order: seq[string] = @[]
+  for key in retry.erase("build").put("build", 4).keys:
+    order.add key
+  assert order == @["test", "build"]
+  assert tasks.getOrDefault("build") == 1
+
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
 
 import std/[hashes, options]
 import ./[triemap, trievec]
 import ./private/core
+include ./private/compat2
 
 include ./private/orderedmapimpl

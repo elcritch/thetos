@@ -876,19 +876,32 @@ snapshots across processes on POSIX and Windows. See the
 
 ## Nimony compatibility
 
-Import `thetos/immstr`, `thetos/locks/spinlock`, and `thetos/locks/adaptivelock`
-directly on Nimony. These modules target the current Nimony nightly, tested
-with version 0.6.5 (`7c20d20f7`) on macOS arm64 using the C backend. The
-persistent collections and `import thetos` still require Nim 2.
+Use `import thetos` for the persistent collections, `Box`, `Atom`, and
+`AtomRef` on Nimony's C backend. The module-specific imports also work,
+including `thetos/local`, `thetos/jsonutils`, `thetos/shm/vecsnapshot`,
+and both lock modules. CI uses Nimony 0.6.5 at commit `7c20d20f7`.
 
-On Nimony, Thetos leaves the behavior of a container operation undefined if
-an element's `=copy` hook raises, including while copying a nested field.
-Nimony can let the operation continue with a partially copied value.
-[Nimony issue #3296](https://github.com/nim-lang/nimony/issues/3296)
+* Container elements must have nonraising `=copy` hooks, including their
+  nested fields. If a copy raises, behavior is undefined. The compiler can
+  continue with a partially copied value. [Nimony issue #3296](https://github.com/nim-lang/nimony/issues/3296)
+* Use nonraising `hash`, `==`, and `<` operators for keys and elements.
+  An `update` or `mergeWith` callback can raise. Declare a raising callback
+  with `{.raises.}` and handle or propagate the error at the call site.
+* `Box.copyWith` takes a named tuple literal on Nimony, for example
+  `config.copyWith((name: "prod", retries: 5))`. `boxAccessors(Config)`
+  generates the usual field getters.
+* `JsonParsingError` maps to Nimony's `ValueError` code. `toJsonNode`
+  returns an independent cursor-backed `std/json` node.
+* Direct calls such as `pushBack[string](v, s)` work. Nimony 0.6.5 can
+  fail during code generation when a partially specialized FlexVec proc
+  is assigned to a variable, such as `let append = flexvec.pushBack[string]`.
+
+Run the Nimony suite from the repository root.
 
 ```sh
-nimony c -r --path:src tests/nimony/tlocks.nim
-nimony c -r --path:src -d:thetosTrackAllocs tests/nimony/timmstr.nim
+for test in tests/nimony/t*.nim; do
+  nimony c -r --path:src -d:thetosTrackAllocs -d:thetosDebug "$test" || exit 1
+done
 ```
 
 ## References

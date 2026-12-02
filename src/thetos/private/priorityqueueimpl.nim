@@ -15,8 +15,7 @@ proc releaseHeap[T](root: ptr HeapNode[T]) {.raises: [], gcsafe.} =
   while node != nil and dropRef(node):
     let left = node.left
     let right = node.right
-    {.cast(raises: []), cast(gcsafe).}:
-      `=destroy`(node.value)
+    destroyStored(node.value)
     freeAlignedRaw(node, alignof(HeapNode[T]))
     # Right subtrees contain at most half the items. The left spine may
     # contain every item, so traverse it without growing the call stack.
@@ -32,7 +31,7 @@ proc `=wasMoved`*[T](q: var PriorityQueue[T]) =
 proc shareHeap[T](node: ptr HeapNode[T]): PriorityQueue[T] {.inline.} =
   if node != nil:
     retain(node)
-  result.root = node
+  result = PriorityQueue[T](root: node)
 
 proc `=dup`*[T](q: PriorityQueue[T]): PriorityQueue[T] =
   shareHeap(q.root)
@@ -48,7 +47,7 @@ func weight[T](n: ptr HeapNode[T]): int {.inline.} =
 
 proc initPriorityQueue*[T](): PriorityQueue[T] =
   ## Creates an empty queue.
-  discard
+  PriorityQueue[T]()
 
 func len*[T](q: PriorityQueue[T]): int {.inline.} =
   ## Counts all queued elements, including duplicates.
@@ -66,23 +65,26 @@ proc peek*[T](q: PriorityQueue[T]): lent T =
 proc get*[T](q: PriorityQueue[T]): Option[T] =
   ## Returns the smallest item, or `none` for an empty queue.
   if q.root == nil:
-    none(T)
+    none[T]()
   else:
-    option(ownedCopy(q.root.value))
+    storedOption(ownedCopy(q.root.value))
 
-proc getOrDefault*[T](q: PriorityQueue[T], def: T = default(T)): T =
+proc getOrDefault*[T](q: PriorityQueue[T], def: T): T =
   ## Returns the smallest item, or the supplied fallback for an empty queue.
   if q.root == nil:
     ownedCopy(def)
   else:
     ownedCopy(q.root.value)
 
+proc getOrDefault*[T](q: PriorityQueue[T]): T =
+  getOrDefault(q, default(T))
+
 proc singletonHeap[T](value: sink T): PriorityQueue[T] =
   let node =
     cast[ptr HeapNode[T]](allocAlignedRaw(sizeof(HeapNode[T]), alignof(HeapNode[T])))
   initRc(node)
   node.weight = 1
-  result.root = node
+  result = PriorityQueue[T](root: node)
   resetOnError(result):
     node.value = value
 
@@ -115,7 +117,7 @@ proc meld*[T](a, b: sink PriorityQueue[T]): PriorityQueue[T] =
   ## Combines every occurrence from both queues. Melding a queue with
   ## itself doubles its contents. Raises `OverflowDefect` past `high(int)`.
   if b.len > high(int) - a.len:
-    raise newException(OverflowDefect, "priority queue length exceeds high(int)")
+    raiseOverflow("priority queue length exceeds high(int)")
   meldHeaps(a, b)
 
 proc insert*[T](q: sink PriorityQueue[T], value: sink T): PriorityQueue[T] =
@@ -130,7 +132,8 @@ proc popMin*[T](q: sink PriorityQueue[T]): PriorityQueue[T] =
   ## Returns a queue with its minimum removed. Raises `IndexDefect` when empty.
   if q.root == nil:
     raiseIndex(0, 0)
-  var left, right: PriorityQueue[T]
+  var left = PriorityQueue[T]()
+  var right = PriorityQueue[T]()
   if isUnique(q.root):
     left.root = move(q.root.left)
     right.root = move(q.root.right)
@@ -148,11 +151,12 @@ proc pop*[T](q: var PriorityQueue[T]): T =
 
 proc toPriorityQueue*[T](items: openArray[T]): PriorityQueue[T] =
   ## Builds a queue containing all input items.
+  result = PriorityQueue[T]()
   resetOnError(result):
     for i in countdown(items.high, 0):
       result.push(ownedCopy(items[i]))
 
-iterator items*[T](q: PriorityQueue[T]): lent T =
+iterator items*[T](q: PriorityQueue[T]): lent T {.canHaveSideEffects.} =
   ## Yields a snapshot in removal order, in O(n log n) total time.
   var remaining = `=dup`(q)
   while not remaining.isEmpty:
@@ -184,5 +188,5 @@ proc `$`*[T](q: PriorityQueue[T]): string =
   for item in q:
     if result.len > 1:
       result.add ", "
-    result.addQuoted(item)
+    result.addStoredQuoted(item)
   result.add ']'

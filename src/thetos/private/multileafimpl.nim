@@ -14,14 +14,16 @@ type
 
   MultiRun = tuple[first, past, rank: int]
 
-template headArray[K, V](n: MultiLeafPtr[K, V]): ptr UncheckedArray[Box[MultiKey[K]]] =
+func headArray[K, V](
+    n: MultiLeafPtr[K, V]
+): ptr UncheckedArray[Box[MultiKey[K]]] {.inline.} =
   cast[ptr UncheckedArray[Box[MultiKey[K]]]](cast[uint](n) +
     uint(sizeof(MultiLeafNode[K, V])))
 
-template valueOffset(K, V: typedesc, keys: int): int =
+template valueOffset(K, V: untyped, keys: int): int =
   alignUp(sizeof(MultiLeafNode[K, V]) + keys * sizeof(Box[MultiKey[K]]), alignof(V))
 
-template valueArray[K, V](n: MultiLeafPtr[K, V]): ptr UncheckedArray[V] =
+func valueArray[K, V](n: MultiLeafPtr[K, V]): ptr UncheckedArray[V] {.inline.} =
   cast[ptr UncheckedArray[V]](cast[uint](n) + uint(
     valueOffset(K, V, int(n.keyCapacity))
   ))
@@ -29,11 +31,10 @@ template valueArray[K, V](n: MultiLeafPtr[K, V]): ptr UncheckedArray[V] =
 proc `=destroy`[K, V](leaf: MultiLeaf[K, V]) =
   let n = leaf.node
   if n != nil and dropRef(n):
-    {.cast(raises: []), cast(gcsafe).}:
-      for i in 0 ..< int(n.count):
-        `=destroy`(n.valueArray[i])
-      for i in 0 ..< int(n.keyCount):
-        `=destroy`(n.headArray[i])
+    for i in 0 ..< int(n.count):
+      destroyStored(n.valueArray[i])
+    for i in 0 ..< int(n.keyCount):
+      destroyStored(n.headArray[i])
     freeAlignedRaw(n, max(alignof(MultiLeafNode[K, V]), alignof(V)))
 
 proc `=wasMoved`[K, V](leaf: var MultiLeaf[K, V]) =
@@ -42,7 +43,7 @@ proc `=wasMoved`[K, V](leaf: var MultiLeaf[K, V]) =
 proc `=dup`[K, V](leaf: MultiLeaf[K, V]): MultiLeaf[K, V] =
   if leaf.node != nil:
     retain(leaf.node)
-  result.node = leaf.node
+  MultiLeaf[K, V](node: leaf.node)
 
 proc `=copy`[K, V](dst: var MultiLeaf[K, V], src: MultiLeaf[K, V]) =
   if src.node != nil:
@@ -66,7 +67,7 @@ proc newMultiLeaf[K, V](values, keys: int): MultiLeaf[K, V] =
   initRc(n)
   n.capacity = uint8(capacity)
   n.keyCapacity = uint8(keyCapacity)
-  result.node = n
+  MultiLeaf[K, V](node: n)
 
 proc rebuildLeaf[K, V](
     leaf: var MultiLeaf[K, V],
@@ -108,13 +109,20 @@ proc runAt[K, V](n: MultiLeafPtr[K, V], rank: int): MultiRun {.inline.} =
   var starts = n.starts
   for i in 0 ..< rank:
     starts = starts and (starts - 1)
-  let first = countTrailingZeroBits(starts)
+  let first =
+    when defined(nimony):
+      trailingZeroBits(starts)
+    else:
+      countTrailingZeroBits(starts)
   starts = starts and (starts - 1)
   let past =
     if starts == 0:
       count
     else:
-      countTrailingZeroBits(starts)
+      when defined(nimony):
+        trailingZeroBits(starts)
+      else:
+        countTrailingZeroBits(starts)
   (first, past, rank)
 
 proc hashedLeafRun[K, V](n: MultiLeafPtr[K, V], key: K, code: uint64): MultiRun =
@@ -124,12 +132,12 @@ proc hashedLeafRun[K, V](n: MultiLeafPtr[K, V], key: K, code: uint64): MultiRun 
   let heads = n.headArray
   while lo < hi:
     let mid = (lo + hi) shr 1
-    if heads[mid][].code < code:
+    if multiBoxValue(heads[mid]).code < code:
       lo = mid + 1
     else:
       hi = mid
-  while lo < int(n.keyCount) and heads[lo][].code == code:
-    if heads[lo][].key == key:
+  while lo < int(n.keyCount) and multiBoxValue(heads[lo]).code == code:
+    if multiBoxValue(heads[lo]).key == key:
       return n.runAt(lo)
     inc lo
   let first = n.runAt(lo).first
@@ -137,11 +145,11 @@ proc hashedLeafRun[K, V](n: MultiLeafPtr[K, V], key: K, code: uint64): MultiRun 
 
 proc readLeafRun[K, V](n: MultiLeafPtr[K, V], key: K): MultiRun {.inline.} =
   if n.keyCount == 1:
-    if n.headArray[0][].key == key:
+    if multiBoxValue(n.headArray[0]).key == key:
       return (0, int(n.count), 0)
   elif n.keyCount <= 4:
     for rank in 0 ..< int(n.keyCount):
-      if n.headArray[rank][].key == key:
+      if multiBoxValue(n.headArray[rank]).key == key:
         return n.runAt(rank)
   else:
     return n.hashedLeafRun(key, keyHash(key))
@@ -171,12 +179,14 @@ proc insertSlot[K, V](
   let n = leaf.node
   if newKey:
     for i in countdown(keys - 1, run.rank):
-      n.headArray[i + 1] = move(n.headArray[i])
+      var value = move(n.headArray[i])
+      n.headArray[i + 1] = move(value)
     n.headArray[run.rank] = move(entry.head)
     inc n.keyCount
   let pos = run.past
   for i in countdown(size - 1, pos):
-    n.valueArray[i + 1] = move(n.valueArray[i])
+    var value = move(n.valueArray[i])
+    n.valueArray[i + 1] = move(value)
   n.valueArray[pos] = move(entry.value)
   let low = (1'u32 shl pos) - 1
   n.starts =
@@ -207,11 +217,13 @@ proc removeSlots[K, V](leaf: var MultiLeaf[K, V], run: MultiRun, first, past: in
     return
   if dropKey:
     for i in run.rank + 1 ..< keys:
-      n.headArray[i - 1] = move(n.headArray[i])
+      var value = move(n.headArray[i])
+      n.headArray[i - 1] = move(value)
     reset(n.headArray[keys - 1])
     dec n.keyCount
   for i in past ..< size:
-    n.valueArray[i - removed] = move(n.valueArray[i])
+    var value = move(n.valueArray[i])
+    n.valueArray[i - removed] = move(value)
   for i in size - removed ..< size:
     reset(n.valueArray[i])
   n.count = uint8(valuesLeft)

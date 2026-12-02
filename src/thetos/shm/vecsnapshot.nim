@@ -3,15 +3,36 @@
 ## bytes and length fixed for the readers' lifetimes.
 
 import std/[endians, oserrors]
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+  {.pragma: snapshotIter, sideEffect.}
+else:
+  {.pragma: snapshotIter.}
 when defined(windows):
-  import std/[widestrs, winlean]
+  import std/widestrs
+  when defined(nimony):
+    import std/windows/winlean
+  else:
+    import std/winlean
 elif defined(posix):
-  import std/posix
+  when defined(nimony):
+    import std/posix/posix
+  else:
+    import std/posix
 else:
   {.error: "thetos/shm/vecsnapshot requires Windows or POSIX".}
 
 import ../[box, trievec]
 from ../private/core import raiseIndex
+when defined(nimony):
+  from ../private/nimonybox import nonEmptyBoxValue
+include ../private/compat2
+
+template invalidSnapshot(message: string) =
+  when defined(nimony):
+    raise ValueError
+  else:
+    raise newException(ValueError, message)
 
 const
   magic = "TV32"
@@ -30,7 +51,10 @@ proc `=destroy`(mapping: Mapping) =
     when defined(windows):
       discard unmapViewOfFile(mapping.data)
     else:
-      discard munmap(mapping.data, mapping.size)
+      when defined(nimony):
+        discard munmap(mapping.data, csize_t(mapping.size))
+      else:
+        discard munmap(mapping.data, mapping.size)
 
 proc `=wasMoved`(mapping: var Mapping) =
   mapping.data = nil
@@ -45,14 +69,13 @@ type Uint32Snapshot* = object
   ## The default value is empty.
   mapping: Box[Mapping]
 
-proc snapshotSize(count: uint64): int =
+proc snapshotSize(count: uint64): int {.canRaise.} =
   when defined(windows):
     const maxBytes = uint64(high(int))
   else:
     const maxBytes = min(uint64(high(int)), uint64(high(Off)))
   if count > (maxBytes - uint64(headerSize)) div uint64(elementSize):
-    raise
-      newException(ValueError, "snapshot size exceeds the host address or file range")
+    invalidSnapshot("snapshot size exceeds the host address or file range")
   headerSize + int(count) * elementSize
 
 proc encodeHeader(data: Bytes, count: uint64) =
@@ -61,13 +84,15 @@ proc encodeHeader(data: Bytes, count: uint64) =
   littleEndian32(addr data[4], addr fileVersion)
   littleEndian64(addr data[8], addr count)
 
-proc readCount(data: Bytes): uint64 =
-  if not equalMem(data, magic.cstring, magic.len):
-    raise newException(ValueError, "invalid vector snapshot magic")
-  var fileVersion: uint32
+proc readCount(data: Bytes): uint64 {.canRaise.} =
+  for i, c in magic:
+    if data[i] != byte(c):
+      invalidSnapshot("invalid vector snapshot magic")
+  var fileVersion = 0'u32
   littleEndian32(addr fileVersion, addr data[4])
   if fileVersion != version:
-    raise newException(ValueError, "unsupported vector snapshot version")
+    invalidSnapshot("unsupported vector snapshot version")
+  result = 0'u64
   littleEndian64(addr result, addr data[8])
 
 proc writeMappedSnapshot(mapping: Mapping, values: TrieVec[uint32], count: uint64) =
@@ -77,8 +102,10 @@ proc writeMappedSnapshot(mapping: Mapping, values: TrieVec[uint32], count: uint6
     offset += elementSize
   encodeHeader(mapping.data, count)
 
-iterator encodedChunks(values: TrieVec[uint32], count: uint64): (Bytes, int) =
-  var buffer: array[16 * 1024, byte]
+iterator encodedChunks(
+    values: TrieVec[uint32], count: uint64
+): (Bytes, int) {.snapshotIter.} =
+  var buffer {.noinit.}: array[16 * 1024, byte]
   let data = cast[Bytes](addr buffer[0])
   encodeHeader(data, count)
   var used = headerSize
@@ -96,29 +123,44 @@ when defined(windows):
 else:
   include ./private/vecsnapshot_posix
 
-func len*(snapshot: Uint32Snapshot): int =
+when defined(nimony):
+  {.pragma: snapshotRead.}
+else:
+  {.pragma: snapshotRead, noSideEffect.}
+
+template mappedView(snapshot: Uint32Snapshot): untyped =
+  when defined(nimony):
+    nonEmptyBoxValue(snapshot.mapping)
+  else:
+    snapshot.mapping[]
+
+proc len*(snapshot: Uint32Snapshot): int {.snapshotRead.} =
   ## Returns the number of elements.
   if snapshot.mapping.isEmpty:
     0
   else:
-    (snapshot.mapping[].size - headerSize) div elementSize
+    (mappedView(snapshot).size - headerSize) div elementSize
 
-func `[]`*(snapshot: Uint32Snapshot, index: int): uint32 =
+proc `[]`*(snapshot: Uint32Snapshot, index: int): uint32 {.snapshotRead.} =
   ## Reads the value at `index` in O(1). Raises `IndexDefect` outside `0 ..< len`.
   let size = snapshot.len
   if index < 0 or index >= size:
     raiseIndex(index, size)
+  result = 0'u32
   littleEndian32(
-    addr result, addr snapshot.mapping[].data[headerSize + index * elementSize]
+    addr result, addr mappedView(snapshot).data[headerSize + index * elementSize]
   )
 
-iterator items*(snapshot: Uint32Snapshot): uint32 =
+iterator items*(snapshot: Uint32Snapshot): uint32 {.snapshotIter.} =
   ## Iterates over values in vector order, retaining this mapping for the loop.
-  let keep = `=dup`(snapshot)
+  when defined(nimony):
+    let keep = snapshot
+  else:
+    let keep = `=dup`(snapshot)
   for i in 0 ..< keep.len:
     yield keep[i]
 
-iterator pairs*(snapshot: Uint32Snapshot): (int, uint32) =
+iterator pairs*(snapshot: Uint32Snapshot): (int, uint32) {.snapshotIter.} =
   ## Iterates over indices and values in vector order.
   var i = 0
   for value in snapshot:

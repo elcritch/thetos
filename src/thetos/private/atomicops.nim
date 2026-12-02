@@ -18,6 +18,11 @@ when defined(nimony):
   ) {.sync, inline.} =
     atomicStore(location.value, desired, order)
 
+  proc exchange*[T: Trivial](
+      location: var Atomic[T], desired: T, order: MemoryOrder
+  ): T {.sync, inline.} =
+    atomicExchange(location.value, desired, order)
+
   proc compareExchange*[T: Trivial](
       location: var Atomic[T],
       expected: var T,
@@ -25,6 +30,14 @@ when defined(nimony):
       success, failure: MemoryOrder,
   ): bool {.sync, inline.} =
     atomicCompareExchange(location.value, expected, desired, success, failure)
+
+  proc compareExchangeWeak*[T: Trivial](
+      location: var Atomic[T],
+      expected: var T,
+      desired: T,
+      success, failure: MemoryOrder,
+  ): bool {.sync, inline.} =
+    atomicCompareExchangeWeak(location.value, expected, desired, success, failure)
 
   proc fetchOr*[T: SomeInteger](
       location: var Atomic[T], value: T, order: MemoryOrder

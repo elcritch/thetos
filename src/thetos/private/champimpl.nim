@@ -59,8 +59,8 @@ template index(map, bit: uint32): int =
   countSetBits(map and (bit - 1))
 
 proc allocChamp[E](nentries, nchildren: int): ChampPtr[E] =
-  static:
-    doAssert alignof(E) <= 16, "entry alignment above 16 is unsupported"
+  when alignof(E) > 16:
+    {.error: "entry alignment above 16 is unsupported".}
   let size = int(entryOffset(E, uint(nchildren))) + nentries * sizeof(E)
   result = cast[ChampPtr[E]](allocRaw(size))
   initRc(result)
@@ -70,8 +70,7 @@ proc allocChamp[E](nentries, nchildren: int): ChampPtr[E] =
 template destroyEntry(e: untyped) =
   # Destructors never raise; the cast covers effects that the compiler
   # cannot infer through recursive generic instantiations.
-  {.cast(raises: []), cast(gcsafe).}:
-    `=destroy`(e)
+  destroyStored(e)
 
 proc release[E](n: ChampPtr[E]) {.raises: [], gcsafe.} =
   ## Drops one reference, freeing the node and its subtree when it was the
@@ -271,7 +270,8 @@ proc champInsert[E](slot: var ChampPtr[E], shift: int, h: uint64, e: sink E): bo
     return true
   elif (n.nodemap and bit) != 0:
     ensureOwned(slot)
-    return champInsert(slot.childArr[index(slot.nodemap, bit)], shift + champBits, h, e)
+    let child = addr slot.childArr[index(slot.nodemap, bit)]
+    return champInsert(child[], shift + champBits, h, e)
   else:
     let steal = isUnique(n)
     var fresh = allocChamp[E](ne + 1, nc)
@@ -354,7 +354,8 @@ proc champErase[E, K](slot: var ChampPtr[E], shift: int, h: uint64, key: K) =
   ensureOwned(slot)
   let owned = slot
   let cidx = index(owned.nodemap, bit)
-  champErase(owned.childArr[cidx], shift + champBits, h, key)
+  let childSlot = addr owned.childArr[cidx]
+  champErase(childSlot[], shift + champBits, h, key)
   let child = owned.childArr[cidx]
   if child.nchildren != 0 or child.nentries != 1:
     return
@@ -367,7 +368,8 @@ proc champErase[E, K](slot: var ChampPtr[E], shift: int, h: uint64, key: K) =
   let dst = fresh.entryArr
   for i in 0 ..< eidx:
     dst[i] = move(src[i])
-  takeEntry(dst[eidx], child.entryArr[0], isUnique(child))
+  let entry = addr child.entryArr[0]
+  takeEntry(dst[eidx], entry[], isUnique(child))
   for i in eidx ..< ne:
     dst[i + 1] = move(src[i])
   let sc = owned.childArr
@@ -381,10 +383,10 @@ proc champErase[E, K](slot: var ChampPtr[E], shift: int, h: uint64, key: K) =
   freeRaw(owned)
   slot = fresh
 
-iterator champEntries[E](root: ChampPtr[E]): ptr E =
+iterator champEntries[E](root: ChampPtr[E]): ptr E {.canHaveSideEffects.} =
   ## Pre-order walk over every entry. The caller must keep `root` alive.
   if root != nil:
-    var stack: array[maxChampDepth + 1, tuple[node: ChampPtr[E], next: int]]
+    var stack {.noinit.}: array[maxChampDepth + 1, tuple[node: ChampPtr[E], next: int]]
     var sp = 0
     stack[0] = (root, 0)
     for i in 0 ..< int(root.nentries):
@@ -407,7 +409,9 @@ type DiffFrame[E] = object
   shift: int
   pos: int ## next hash fragment to compare
 
-iterator champDiff[E](a, b: ChampPtr[E]): tuple[old, new: ptr E] =
+iterator champDiff[E](
+    a, b: ChampPtr[E]
+): tuple[old, new: ptr E] {.canHaveSideEffects.} =
   ## Walks two tries in step and yields entries that may differ:
   ## `(old, nil)` for keys only in `a`, `(nil, new)` for keys only in `b`,
   ## and `(old, new)` for keys in both (the caller compares the rest of the
@@ -424,7 +428,7 @@ iterator champDiff[E](a, b: ChampPtr[E]): tuple[old, new: ptr E] =
     for e in champEntries(a):
       yield (e, nil)
   else:
-    var stack: array[maxChampDepth + 1, DiffFrame[E]]
+    var stack {.noinit.}: array[maxChampDepth + 1, DiffFrame[E]]
     var sp = 0
     stack[0] = DiffFrame[E](a: a, b: b)
     while sp >= 0:
@@ -462,7 +466,7 @@ iterator champDiff[E](a, b: ChampPtr[E]): tuple[old, new: ptr E] =
       if rest == 0:
         dec sp
         continue
-      let pos = stack[sp].pos + countTrailingZeroBits(rest)
+      let pos = stack[sp].pos + (firstSetBit(rest) - 1)
       stack[sp].pos = pos + 1
       let bit = 1'u32 shl pos
       let dataA = (x.datamap and bit) != 0

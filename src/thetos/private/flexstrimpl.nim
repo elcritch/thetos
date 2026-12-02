@@ -11,10 +11,11 @@ type FlexStr* = object
 
 proc toFlexStr*(s: openArray[char]): FlexStr =
   ## Copies `s` (a `string` or any `openArray[char]`) into a `FlexStr`.
-  result.bytes.add(s)
+  FlexStr(bytes: toFlexVec(s))
 
 proc toFlexStr*(s: ImmStr): FlexStr =
-  toFlexStr(borrowBytes(s))
+  let p = cast[ptr UncheckedArray[char]](s.toCString)
+  toFlexStr(p.toOpenArray(0, s.len - 1))
 
 proc len*(s: FlexStr): int {.inline.} =
   ## Length in bytes. See `runeLen` for the number of UTF-8 code points.
@@ -100,7 +101,10 @@ proc replace*[U, V: Ordinal](
   let a = (when U is BackwardsIndex: s.len - int(x.a) else: int(x.a))
   let b = (when V is BackwardsIndex: s.len - int(x.b) else: int(x.b))
   if b < a:
-    return s.insert(a, by)
+    when defined(nimony):
+      if a < 0:
+        raiseIndex(a, s.len + 1)
+    return s.insert(Natural(a), by)
   if a < 0 or a >= s.len:
     raiseIndex(a, s.len)
   if b >= s.len:
@@ -111,30 +115,40 @@ proc replace*[U, V: Ordinal](
   result.add(by)
   result.add(s.drop(b + 1))
 
-iterator items*(s: FlexStr): char =
+iterator items*(s: FlexStr): char {.canHaveSideEffects.} =
   for c in s.bytes:
     yield c
 
-iterator pairs*(s: FlexStr): (int, char) =
+iterator pairs*(s: FlexStr): (int, char) {.canHaveSideEffects.} =
   for i, c in s.bytes:
     yield (i, c)
 
 proc `$`*(s: FlexStr): string =
   ## Copies the bytes into a Nim `string`.
-  result = newString(s.len)
-  var at = 0
-  for (p, n) in s.bytes.chunks:
-    copyMem(addr result[at], p, n)
-    at += n
+  when defined(nimony):
+    result = ""
+    if s.len > 0:
+      let dest = beginStore(result, s.len)
+      var at = 0
+      for (p, n) in s.bytes.chunks:
+        copyMem(addr dest[at], p, n)
+        at += n
+      endStore(result)
+  else:
+    result = newString(s.len)
+    var at = 0
+    for (p, n) in s.bytes.chunks:
+      copyMem(addr result[at], p, n)
+      at += n
 
 proc toImmStr*(s: FlexStr): ImmStr =
   toImmStr($s)
 
-iterator runes*(s: FlexStr): Rune =
+iterator runes*(s: FlexStr): Rune {.canHaveSideEffects.} =
   ## The UTF-8 code points.
   # std/unicode also recognizes legacy five- and six-byte lead bytes.
-  var buf: array[6, char]
-  var have, need: int
+  var buf = default(array[6, char])
+  var have, need = 0
   for c in s.bytes:
     buf[have] = c
     if have == 0:
@@ -145,16 +159,17 @@ iterator runes*(s: FlexStr): Rune =
       have = 0
   var i = 0
   while i < have:
-    var r: Rune
+    var r = Rune(0)
     fastRuneAt(buf.toOpenArray(0, have - 1), i, r)
     yield r
 
 proc runeLen*(s: FlexStr): int =
   ## Counts code points using the same lead-byte widths as std/unicode.
+  result = 0
   var i = 0
   for (p, n) in s.bytes.chunks:
     while i < n:
-      i += runeLenAt(p.toOpenArray(0, n - 1), i)
+      i += runeLenAt(p.toOpenArray(0, n - 1), cast[Natural](i))
       inc result
     i -= n
 
@@ -193,6 +208,6 @@ proc endsWith*(s: FlexStr, suffix: openArray[char]): bool =
     return false
   let offset = s.len - suffix.len
   for i in 0 ..< suffix.len:
-    if s.bytes[offset + i] != suffix[i]:
+    if s.bytes[cast[Natural](offset + i)] != suffix[i]:
       return false
   true

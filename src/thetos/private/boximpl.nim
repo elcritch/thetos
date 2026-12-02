@@ -14,8 +14,7 @@ proc `=destroy`*[T](b: Box[T]) =
   if b.node != nil and dropRef(b.node):
     # Destructors never raise; the cast covers effects that the compiler
     # cannot infer through generic instantiations.
-    {.cast(raises: []), cast(gcsafe).}:
-      `=destroy`(b.node.value)
+    destroyStored(b.node.value)
     freeAlignedRaw(b.node, alignof(BoxNode[T]))
 
 proc `=wasMoved`*[T](b: var Box[T]) =
@@ -24,7 +23,7 @@ proc `=wasMoved`*[T](b: var Box[T]) =
 proc `=dup`*[T](b: Box[T]): Box[T] =
   if b.node != nil:
     retain(b.node)
-  result.node = b.node
+  result = Box[T](node: b.node)
 
 proc `=copy`*[T](dst: var Box[T], src: Box[T]) =
   if src.node != nil:
@@ -34,46 +33,81 @@ proc `=copy`*[T](dst: var Box[T], src: Box[T]) =
 
 proc box*[T](value: sink T): Box[T] =
   ## Boxes `value`.
-  result.node =
-    cast[ptr BoxNode[T]](allocAlignedRaw(sizeof(BoxNode[T]), alignof(BoxNode[T])))
+  result = Box[T](
+    node: cast[ptr BoxNode[T]](allocAlignedRaw(sizeof(BoxNode[T]), alignof(BoxNode[T])))
+  )
   initRc(result.node)
   result.node.value = value
 
-proc writableBox[T](b: var Box[T]): var T =
+when defined(nimony):
+  proc boxValueImpl[T](b: Box[T]): lent T {.inline.} =
+    if b.node == nil:
+      panic("empty Box")
+    b.node.value
+
+proc writableBoxImpl[T](b: var Box[T]): var T =
   # Internal copy-on-write access for an initialized, boxed container root.
   if not isUnique(b.node):
     b = box(ownedCopy(b.node.value))
   b.node.value
 
+when not declared(privateBoxModule):
+  template writableBox(b: untyped): untyped =
+    writableBoxImpl(b)
+
 proc isEmpty*[T](b: Box[T]): bool {.inline.} =
   ## True for a default-initialized or moved-from box.
   b.node == nil
 
-proc `[]`*[T](b: Box[T]): lent T =
+proc raiseEmptyBox() {.noinline, noreturn, canRaise.} =
+  when defined(nimony):
+    raise ValueError
+  else:
+    raise newException(ValueError, "empty Box")
+
+proc `[]`*[T](b: Box[T]): lent T {.canRaise.} =
   ## The boxed value. Raises `ValueError` for an empty box.
   if b.node == nil:
-    raise newException(ValueError, "empty Box")
+    raiseEmptyBox()
   b.node.value
 
 proc get*[T](b: Box[T]): Option[T] =
   ## The boxed value, or `none` for an empty box.
   if b.isEmpty:
-    none(T)
+    none[T]()
   else:
-    option(ownedCopy(b[]))
+    storedOption(ownedCopy(b.node.value))
 
-proc getOrDefault*[T](b: Box[T], def: T = default(T)): T =
+proc getOrDefault*[T](b: Box[T], def: T): T =
   ## The boxed value, or `def` for an empty box.
-  if b.isEmpty: def else: b[]
+  if b.isEmpty: def else: b.node.value
 
-proc update*[T, F](b: sink Box[T], f: F): Box[T] =
-  ## Returns a box holding `f(b[])`. Reuses the allocation when `b` is
-  ## uniquely owned.
+proc getOrDefault*[T](b: Box[T]): T =
+  getOrDefault(b, default(T))
+
+template updateBoxValue(b, f: untyped) =
   if b.node != nil and isUnique(b.node):
     result = b
-    result.node.value = f(move(result.node.value))
+    let replacement = f(move(result.node.value))
+    result.node.value = replacement
   else:
     result = box(f(b[]))
+
+when defined(nimony):
+  # An explicit proc type gives Nimony a type for inline callbacks.
+  proc update*[T](b: sink Box[T], f: proc(x: T): T {.closure.}): Box[T] {.raises.} =
+    updateBoxValue(b, f)
+
+  proc update*[T](
+      b: sink Box[T], f: proc(x: T): T {.closure, raises.}
+  ): Box[T] {.raises.} =
+    updateBoxValue(b, f)
+
+else:
+  proc update*[T, F](b: sink Box[T], f: F): Box[T] {.canRaise.} =
+    ## Returns a box holding `f(b[])`. Reuses the allocation when `b` is
+    ## uniquely owned.
+    updateBoxValue(b, f)
 
 proc unbox*[T](b: sink Box[T]): T =
   ## Returns the boxed value, moving it out when `b` is its only owner and
@@ -94,7 +128,7 @@ template updateIt*[T](b: Box[T], op: untyped): Box[T] =
   block:
     var source = b
     if source.isEmpty:
-      raise newException(ValueError, "empty Box")
+      raiseEmptyBox()
     let it {.inject.} = unbox(move source)
     box[T](op)
 
@@ -116,120 +150,35 @@ proc `$`*[T](b: Box[T]): string =
     "box()"
   else:
     var s = "box("
-    s.addQuoted b.node.value
+    s.addStoredQuoted b.node.value
     s.add ")"
     s
 
-macro copyWith*(b: Box, args: varargs[untyped]): untyped =
-  ## Returns a box holding `b[]` with the named fields replaced, as in
-  ## `config.copyWith(name = "prod", retries = 5)`. `b` is unchanged. The value
-  ## is moved out rather than copied when `b` is not used afterwards and is
-  ## the only owner. Field names and visibility are checked like ordinary
-  ## field assignments. An empty box starts from `default(T)`.
-  runnableExamples:
-    type Config = object
-      name: string
-      retries: int = 3
+when not defined(nimony):
+  include ./boxmacros
+else:
+  template expandBoxCopy[T](
+    b: Box[T], payload: typedesc[T], fields, wrap, unwrap: untyped
+  ): untyped {.plugin: "boxplugin".}
 
-    let a = box(Config(name: "default"))
-    let b = a.copyWith(name = "prod", retries = 5)
-    assert a[].name == "default" and b[].name == "prod" and b[].retries == 5
+  template copyWith*[T](b: Box[T], fields: untyped): untyped =
+    ## Returns a box with the fields in the named tuple literal replaced,
+    ## as in `config.copyWith((name: "prod", retries: 5))`.
+    ## An empty box starts with `default(T)`.
+    expandBoxCopy(b, T, fields, box, unbox)
 
-  let value = genSym(nskVar, "value")
-  var body = newStmtList(newVarStmt(value, newCall(bindSym"unbox", b)))
-  for arg in args:
-    if arg.kind != nnkExprEqExpr:
-      error("`copyWith` takes `field = value` arguments", arg)
-    body.add newAssignment(newDotExpr(value, arg[0]), arg[1])
-  body.add newCall(bindSym"box", newCall(bindSym"move", value))
-  result = newBlockStmt(body)
+  template copyWith*[T](b: Box[T]): untyped =
+    box(unbox(b))
 
-type BoxField = object
-  name: NimNode
-  exported: bool
-  typ: NimNode
-  variant: bool ## a case discriminator or branch field: not addressable
+  proc readBoxForGetter[T](b: Box[T]): lent T {.raises, inline.} =
+    b[]
 
-proc boxFields(typ: NimNode, fields: var seq[BoxField]) =
-  ## Collects every field of the object type `typ`, including inherited and
-  ## case-object fields.
-  let impl = typ.getImpl()
-  if impl.kind != nnkTypeDef or impl[2].kind != nnkObjectTy:
-    error("`boxAccessors` needs a non-generic object type", typ)
-  let obj = impl[2]
-  if obj[1].kind == nnkOfInherit and not obj[1][0].eqIdent("RootObj"):
-    boxFields(obj[1][0], fields)
-  proc walk(n: NimNode, variant: bool, fields: var seq[BoxField]) =
-    case n.kind
-    of nnkRecList:
-      for child in n:
-        walk(child, variant, fields)
-    of nnkRecCase, nnkOfBranch, nnkElse:
-      for child in n:
-        walk(child, true, fields)
-    of nnkIdentDefs:
-      for i in 0 ..< n.len - 2:
-        let name = n[i]
-        let plain =
-          if name.kind == nnkPostfix:
-            name[1]
-          else:
-            name
-        fields.add BoxField(
-          name: ident($plain),
-          exported: name.kind == nnkPostfix,
-          typ: n[^2],
-          variant: variant,
-        )
-    else:
-      discard
+  template expandBoxAccessors[T, B](
+    payload: typedesc[T], boxed: typedesc[B], read: untyped
+  ): untyped {.plugin: "boxplugin".}
 
-  walk(obj[2], false, fields)
-
-macro boxAccessors*(T: typedesc): untyped =
-  ## Generates a getter on `Box[T]` for each field of the object type `T`,
-  ## so `b.name` reads `b[].name`. A getter is exported when its field is,
-  ## and fields that are not visible where this is called are skipped.
-  runnableExamples:
-    type Config = object
-      name: string
-
-    boxAccessors(Config)
-    let b = box(Config(name: "x"))
-    assert b.name == "x"
-
-  let typ = T.getTypeInst()[1]
-  if typ.kind != nnkSym:
-    error("`boxAccessors` needs a non-generic object type", T)
-  var fields: seq[BoxField]
-  boxFields(typ, fields)
-  result = newStmtList()
-  let boxType = nnkBracketExpr.newTree(bindSym"Box", typ)
-  let deref = bindSym"[]"
-  for field in fields:
-    let name = field.name
-    let getter =
-      if field.exported:
-        postfix(name, "*")
-      else:
-        name
-    # Case-object fields cannot be returned by reference, so copy them.
-    let returnType =
-      if field.variant:
-        field.typ
-      else:
-        nnkCommand.newTree(ident"lent", field.typ)
-    let b = ident"b"
-    let getterProc = newProc(
-      getter,
-      [returnType, newIdentDefs(b, boxType)],
-      newDotExpr(newCall(deref, b), name),
-      pragmas = nnkPragma.newTree(ident"inline"),
-    )
-    # Skip fields that are private to another module. `default(T)` must use
-    # the macro's typedesc argument: with the resolved symbol, `compiles`
-    # evaluates false even for visible fields.
-    let visible = newCall(ident"compiles", newDotExpr(newCall(ident"default", T), name))
-    result.add nnkWhenStmt.newTree(
-      nnkElifBranch.newTree(visible, newStmtList(getterProc))
-    )
+  template boxAccessors*[T](payload: typedesc[T]): untyped =
+    ## Generates a getter on `Box[T]` for each visible object field.
+    ## Reading an empty box raises `ValueError`. Reading an inactive
+    ## variant field panics.
+    expandBoxAccessors(T, Box[T], readBoxForGetter)

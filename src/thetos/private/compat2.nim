@@ -25,6 +25,7 @@ when defined(nimony):
   from std/syncio import quit
 
   {.pragma: canRaise, raises.}
+  {.pragma: canHaveSideEffects, sideEffect.}
 
   template onRaiseQuit(call: untyped): untyped =
     try:
@@ -34,6 +35,7 @@ when defined(nimony):
 
 else:
   {.pragma: canRaise.}
+  {.pragma: canHaveSideEffects.}
 
   template onRaiseQuit(call: untyped): untyped {.used.} =
     call
