@@ -14,6 +14,10 @@ type SpinLock* = object
 
 proc `=copy`*(dst: var SpinLock, src: SpinLock) {.error.}
 proc `=dup`*(src: SpinLock): SpinLock {.error.}
+proc `=sink`*(dst: var SpinLock, src: SpinLock) {.error.}
+proc `=wasMoved`*(lock: var SpinLock) {.error.}
+proc move*(lock: var SpinLock): SpinLock {.error.}
+proc swap*(a, b: var SpinLock) {.error.}
 
 proc tryAcquire*(lock: var SpinLock): bool {.inline, raises: [].} =
   ## Acquires an available lock or returns false immediately if it is held.
