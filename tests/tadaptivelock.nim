@@ -19,6 +19,11 @@ when compileOption("threads"):
       lock: AdaptiveLock
       value: int
 
+    Handoff = object
+      lock: AdaptiveLock
+      value: int
+      mayRelease: Atomic[bool]
+
   proc visit(visitor: ptr Visitor) {.thread.} =
     withLock visitor.lock[]:
       visitor.entered.store(true, moRelease)
@@ -27,6 +32,12 @@ when compileOption("threads"):
     for i in 0 ..< updatesPerThread:
       withLock counter.lock:
         inc counter.value
+
+  proc receive(handoff: ptr Handoff) {.thread.} =
+    withLock handoff.lock:
+      inc handoff.value
+      while not handoff.mayRelease.load(moAcquire):
+        cpuRelax()
 
   proc queuedWaiters(lock: var AdaptiveLock): int =
     privateAccess(WaitBucket)
@@ -84,6 +95,29 @@ suite "AdaptiveLock":
     lock.release()
 
   when compileOption("threads"):
+    test "direct handoff reserves ownership for the queued waiter":
+      privateAccess(WaitBucket)
+      var handoff: Handoff
+      var worker: Thread[ptr Handoff]
+      handoff.lock.acquire()
+      createThread(worker, receive, addr handoff)
+      waitUntil handoff.lock.queuedWaiters() == 1
+      let bucket = bucketFor(handoff.lock)
+      locks.withLock bucket.mutex:
+        bucket.nextHandoff = low(int64)
+      handoff.value = 41
+      handoff.lock.release()
+
+      let barged = handoff.lock.tryAcquire()
+      check not barged
+      if barged:
+        handoff.lock.release()
+      handoff.mayRelease.store(true, moRelease)
+      joinThread(worker)
+      check handoff.value == 42
+      check handoff.lock.tryAcquire()
+      handoff.lock.release()
+
     test "releases drain the right queue when two lock addresses collide":
       var candidates: array[bucketCount + 1, AdaptiveLock]
       var first, second: ptr AdaptiveLock

@@ -4,7 +4,7 @@
 ## contention, the caller spins briefly and then sleeps. Waiting threads
 ## use shared queues keyed by lock address, so each lock needs just one byte.
 
-import std/[atomics, hashes, locks]
+import std/[atomics, hashes, locks, monotimes]
 
 type
   AdaptiveLock* = object
@@ -12,22 +12,29 @@ type
     ## Keep it at a stable address once shared, and release it on the acquiring thread.
     state: Atomic[uint8]
 
+  Wake = enum
+    waiting
+    retry
+    granted
+
   Waiter = object
     lock: ptr AdaptiveLock
     next: ptr Waiter
     wake: Cond
-    notified: bool
+    mutex: Lock
+    token: Wake
 
   WaitBucket = object
     mutex: Lock
     head, tail: ptr Waiter
+    nextHandoff: int64
 
 const
   unlocked = 0'u8
   held = 1'u8
   hasWaiters = 2'u8
   contended = held or hasWaiters
-  spinAttempts = 32
+  handoffIntervalNs = 1_000_000
   bucketCount = 64
 
 var waitBuckets: array[bucketCount, WaitBucket]
@@ -36,73 +43,124 @@ for bucket in waitBuckets.mitems:
 
 proc `=copy`*(dst: var AdaptiveLock, src: AdaptiveLock) {.error.}
 proc `=dup`*(src: AdaptiveLock): AdaptiveLock {.error.}
+proc `=sink`*(dst: var AdaptiveLock, src: AdaptiveLock) {.error.}
+proc `=wasMoved`*(lock: var AdaptiveLock) {.error.}
+proc move*(lock: var AdaptiveLock): AdaptiveLock {.error.}
+proc swap*(a, b: var AdaptiveLock) {.error.}
+
+when defined(macosx):
+  proc threadSwitch(
+    thread: cuint, option: cint, ms: cuint
+  ): cint {.importc: "thread_switch", header: "<mach/mach.h>".}
+
+  var depress {.importc: "SWITCH_OPTION_DEPRESS", header: "<mach/thread_switch.h>".}:
+    cint
+elif defined(windows):
+  proc switchToThread(): cint {.
+    importc: "SwitchToThread", stdcall, header: "<windows.h>"
+  .}
+
+# Back off between reads of the contended cache line. WebKit's SpinBackoff
+# uses nine exponential pause steps and five scheduler yields on Apple silicon.
+const
+  pauseSteps =
+    when defined(macosx) and defined(arm64):
+      9
+    elif defined(macosx) or defined(windows):
+      0
+    elif defined(amd64):
+      6
+    else:
+      8
+  yieldSteps =
+    when defined(macosx) and defined(arm64):
+      5
+    elif defined(macosx) or defined(windows):
+      40
+    else:
+      0
+
+proc backoff(step: int) {.inline.} =
+  if step < pauseSteps:
+    for _ in 0 ..< (1 shl step):
+      when defined(arm64) and defined(macosx):
+        {.emit: """__asm__ volatile ("isb");""".}
+      else:
+        cpuRelax()
+  else:
+    when defined(macosx):
+      discard threadSwitch(0, depress, 1)
+    elif defined(windows):
+      discard switchToThread()
 
 proc tryAcquire*(lock: var AdaptiveLock): bool {.inline, raises: [].} =
   ## Acquires an available lock or returns false immediately if it is held.
-  var expected = unlocked
-  if lock.state.compareExchange(expected, held, moAcquire, moRelaxed):
-    return true
-  expected = hasWaiters
-  lock.state.compareExchange(expected, contended, moAcquire, moRelaxed)
+  var state = lock.state.load(moRelaxed)
+  while (state and held) == 0:
+    if lock.state.compareExchangeWeak(state, state or held, moAcquire, moRelaxed):
+      return true
 
 proc bucketFor(lock: var AdaptiveLock): ptr WaitBucket {.inline.} =
   addr waitBuckets[hash(addr lock) and (bucketCount - 1)]
 
-proc acquireOrMarkContended(lock: var AdaptiveLock): bool =
-  # With the bucket mutex held, try to acquire and mark contention in the
-  # same operation. If another thread owns the lock, it must examine the
-  # queue before unlocking. A previous zero also proves the queue is empty.
-  let state = lock.state.fetchOr(contended, moAcquire)
-  if state == unlocked:
-    lock.state.store(held, moRelaxed)
-  (state and held) == 0
+proc park(lock: var AdaptiveLock): Wake =
+  let bucket = bucketFor(lock)
+  var waiter = Waiter(lock: addr lock)
+  initLock(waiter.mutex)
+  initCond(waiter.wake)
+  defer:
+    deinitCond(waiter.wake)
+    deinitLock(waiter.mutex)
+
+  locks.withLock bucket.mutex:
+    # Validate while holding the same bucket mutex that protects the unlock
+    # decision. A thread which missed an unlock can retry without sleeping.
+    if lock.state.load(moRelaxed) != contended:
+      return retry
+    if bucket.tail == nil:
+      bucket.head = addr waiter
+    else:
+      bucket.tail.next = addr waiter
+    bucket.tail = addr waiter
+
+  locks.withLock waiter.mutex:
+    while waiter.token == waiting:
+      wait(waiter.wake, waiter.mutex)
+    result = waiter.token
 
 proc acquireSlow(lock: var AdaptiveLock) =
-  for i in 0 ..< spinAttempts:
-    let state = lock.state.load(moRelaxed)
-    if state == contended:
-      break
-    if (state and held) == 0 and lock.tryAcquire():
-      return
-    cpuRelax()
-
-  let bucket = bucketFor(lock)
-  locks.withLock bucket.mutex:
-    if lock.acquireOrMarkContended():
-      return
-
-    var waiter = Waiter(lock: addr lock)
-    initCond(waiter.wake)
-    defer:
-      deinitCond(waiter.wake)
-
-    while true:
-      waiter.next = nil
-      waiter.notified = false
-      if bucket.tail == nil:
-        bucket.head = addr waiter
-      else:
-        bucket.tail.next = addr waiter
-      bucket.tail = addr waiter
-      while not waiter.notified:
-        wait(waiter.wake, bucket.mutex)
-      if lock.acquireOrMarkContended():
+  var step = 0
+  while true:
+    var state = lock.state.load(moRelaxed)
+    if (state and held) == 0:
+      if lock.state.compareExchangeWeak(state, state or held, moAcquire, moRelaxed):
+        return
+    elif state == held and step < pauseSteps + yieldSteps:
+      backoff(step)
+      inc step
+    else:
+      if state == held and
+          not lock.state.compareExchangeWeak(state, contended, moRelaxed, moRelaxed):
+        continue
+      if lock.park() == granted:
         return
 
 proc acquire*(lock: var AdaptiveLock) {.inline, raises: [].} =
   ## Acquires the lock, spinning briefly and then sleeping if necessary.
-  if not lock.tryAcquire():
+  var expected = unlocked
+  if not lock.state.compareExchangeWeak(expected, held, moAcquire, moRelaxed):
     acquireSlow(lock)
 
 proc releaseSlow(lock: var AdaptiveLock) =
   let bucket = bucketFor(lock)
+  var waiter: ptr Waiter
+  var token = retry
   locks.withLock bucket.mutex:
     var previous: ptr Waiter
-    var waiter = bucket.head
+    waiter = bucket.head
     while waiter != nil and waiter.lock != addr lock:
       previous = waiter
       waiter = waiter.next
-
     if waiter == nil:
       lock.state.store(unlocked, moRelease)
       return
@@ -114,12 +172,20 @@ proc releaseSlow(lock: var AdaptiveLock) =
     if bucket.tail == waiter:
       bucket.tail = previous
 
-    var remaining = waiter.next
-    while remaining != nil and remaining.lock != addr lock:
-      remaining = remaining.next
-    let nextState = if remaining == nil: unlocked else: hasWaiters
+    # A nonempty bucket may contain waiters for this or another lock. A
+    # false positive only costs one extra slow unlock, avoiding a second scan.
+    var nextState = if bucket.head == nil: unlocked else: hasWaiters
+    let now = getMonoTime().ticks
+    if now >= bucket.nextHandoff:
+      bucket.nextHandoff = now + handoffIntervalNs
+      token = granted
+      nextState = nextState or held
     lock.state.store(nextState, moRelease)
-    waiter.notified = true
+
+  # Signal outside the shared bucket. The private mutex publishes the
+  # critical section on handoff and pins the stack waiter until signal returns.
+  locks.withLock waiter.mutex:
+    waiter.token = token
     signal(waiter.wake)
 
 proc release*(lock: var AdaptiveLock) {.inline, raises: [].} =

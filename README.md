@@ -748,8 +748,8 @@ under `thetos/locks/`.
 ### SpinLock
 
 Import `thetos/locks/spinlock` to guard very short critical sections within one
-process. A default `SpinLock` starts unlocked. Keep it at a stable address
-once shared, and acquire and release it on the same thread.
+process. A default `SpinLock` starts unlocked. Acquire and release it on the
+same thread.
 
 ```nim
 import thetos/locks/spinlock
@@ -773,17 +773,49 @@ API: `tryAcquire`, `acquire`, `release`, `withLock`.
 Import `thetos/locks/adaptivelock` when you need many small locks and want waiting
 threads to sleep under sustained contention. Each `AdaptiveLock` occupies
 one byte. An uncontended acquire uses one compare-and-swap. A contending
-thread spins briefly before joining a shared wait queue keyed by the lock's
-address. Release makes the lock available and wakes one queued waiter.
-Acquisition order is unspecified.
+thread backs off between polls, then parks on a queue keyed by the lock's
+address. Release normally wakes one waiter to compete with active threads.
+Under sustained contention each bucket periodically hands ownership directly
+to the oldest waiter for the lock being released. Acquisition order is unspecified.
 
 A default `AdaptiveLock` starts unlocked. Keep it at a stable address once
 shared, and acquire and release it on the same thread. It is non-reentrant
 and uses the same `tryAcquire`, `acquire`, `release`, and `withLock` API as
 `SpinLock`. The two modules can be imported together.
 
-The compact representation and address-based queues follow the design of
-[WebKit's WTF::Lock](https://webkit.org/blog/6161/locking-in-webkit/).
+Both lock types reject ordinary copying, last-use moves, direct `move`, and
+direct `swap`. Put each lock in its final storage before publishing its
+address. Nim can relocate an entire enclosing value or the backing storage of
+a growing sequence without calling the element's hooks. For a growable
+collection, store references or pointers to separately allocated lock owners.
+
+The adaptive lock follows WebKit's bounded backoff, validated parking, and
+barging with periodic direct handoff. Thetos uses a fixed one-millisecond
+handoff interval per active bucket and a stack waiter with its own condition
+variable for each park. See WebKit's [SpinBackoff](https://github.com/WebKit/WebKit/blob/9240ff34eb906e41a035e152f4a76b17055fa54c/Source/WTF/wtf/SpinBackoff.h),
+[lock algorithm](https://github.com/WebKit/WebKit/blob/9240ff34eb906e41a035e152f4a76b17055fa54c/Source/WTF/wtf/LockAlgorithmInlines.h),
+and [parking lot](https://github.com/WebKit/WebKit/blob/9240ff34eb906e41a035e152f4a76b17055fa54c/Source/WTF/wtf/ParkingLot.cpp).
+
+### Lock footprint and throughput
+
+Putting a lock on each shared object lets threads update different objects
+independently. The one-byte lock also keeps more objects in cache. On a
+12-core Apple M3 Pro, one worker updated a million `uint64` counters in
+shuffled order. Each locked object contained its own lock. The array sizes
+include alignment padding, and the times are medians from the same C++ build.
+
+| Lock | Array size (MB) | Update time (ns/op) |
+|---|---:|---:|
+| Unlocked | 8 | 1.03 |
+| Thetos `AdaptiveLock` | 16 | 3.42 |
+| WebKit `WTF::Lock` | 16 | 3.21 |
+| Nim `std/locks.Lock` | 72 | 23.10 |
+
+With 128 workers incrementing **one shared counter** on the same machine,
+Thetos took 125.2 ns/op and WebKit took 81.6 ns/op. With 128 rounds of
+arithmetic inside the critical section, they took 2,309.9 and 2,223.6 ns/op
+respectively. The short counter timings varied between runs at this level of
+oversubscription. [Full results, workload definitions, and benchmark commands](benchmarks/lock-results.md)
 
 ## Thread-safety contract
 
