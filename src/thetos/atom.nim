@@ -11,6 +11,7 @@
 ## `--mm:atomicArc`. Under `--mm:arc` or `--mm:orc` with threads on, an
 ## `Atom[T]` whose `T` holds them fails to compile; define
 ## `thetosUnsafeRefAtom` to turn that check off.
+## Nimony payloads must have a default value, such as a nullable `nil ref`.
 ##
 ## Implementation: each stored value lives in a refcounted cell. The atom
 ## word packs the cell pointer with a 16-bit (32-bit on 32-bit targets)
@@ -30,15 +31,20 @@
 
 runnableExamples:
   import thetos/triemap
-  var counts: Atom[TrieMap[string, int]]
-  counts.update(
-    proc(m: TrieMap[string, int]): TrieMap[string, int] =
-      m.put("hits", m.getOrDefault("hits") + 1)
-  )
+  proc addHit(m: TrieMap[string, int]): TrieMap[string, int] =
+    m.put("hits", m.getOrDefault("hits") + 1)
+
+  var counts = initAtom(initTrieMap[string, int]())
+  counts.update(addHit)
   assert counts.load()["hits"] == 1
 
-import std/[atomics, hashes, typetraits]
-import ./private/[core, reftraits]
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+  import std/assertions
+
+import std/[hashes, typetraits]
+import ./private/[atomicops, core, reftraits]
+include ./private/compat2
 
 type
   AtomCell[T] = object
@@ -73,18 +79,18 @@ template packCell(p: pointer): uint64 =
 template checkShareable(T: typedesc) =
   # arc/orc count refs and closures non-atomically, and every `load`
   # copies the value from whichever thread calls it.
-  when compileOption("threads") and holdsLocalContainers(T):
+  when thetosAtomicRc and holdsLocalContainers(T):
     {.
       error:
-        "Atom[" & name(T) & "] holds thread-local containers from " &
+        "Atom[" & $T & "] holds thread-local containers from " &
         "thetos/local, whose reference counts are not atomic. Use the " &
         "containers from thetos for values shared between threads."
     .}
-  elif compileOption("threads") and not defined(gcAtomicArc) and
-      not defined(thetosUnsafeRefAtom) and holdsNimRefs(T):
+  elif thetosAtomicRc and not defined(gcAtomicArc) and not defined(thetosUnsafeRefAtom) and
+      holdsNimRefs(T):
     {.
       error:
-        "Atom[" & name(T) & "] holds Nim refs or closures, whose reference " &
+        "Atom[" & $T & "] holds Nim refs or closures, whose reference " &
         "counts are not atomic under --mm:arc or --mm:orc. Sharing them " &
         "between threads corrupts memory. Build with --mm:atomicArc, or " &
         "define thetosUnsafeRefAtom to disable this check."
@@ -92,8 +98,7 @@ template checkShareable(T: typedesc) =
 
 proc releaseCell[T](c: CellPtr[T]) {.raises: [], gcsafe.} =
   if c != nil and dropRef(c):
-    {.cast(raises: []), cast(gcsafe).}:
-      `=destroy`(c.value)
+    destroyStored(c.value)
     freeAlignedRaw(c, alignof(AtomCell[T]))
 
 template makeCell(T: typedesc, payload: untyped): untyped =
@@ -132,6 +137,10 @@ proc `=destroy`*[T](a: Atom[T]) =
   let w = cast[ptr uint64](addr a.word)[]
   retireCell[T](w)
 
+when defined(nimony):
+  proc `=wasMoved`*[T](a: var Atom[T]) =
+    a.word.store(0'u64, moRelaxed)
+
 proc `=copy`*[T](dst: var Atom[T], src: Atom[T]) {.error.}
 proc `=dup`*[T](src: Atom[T]): Atom[T] {.error.}
 
@@ -165,7 +174,9 @@ proc acquireCell[T](a: var Atom[T]): CellPtr[T] =
 
 proc initAtom*[T](value: sink T): Atom[T] =
   ## Creates an atom holding `value`.
-  result.word.store(packCell(newCell(value)), moRelaxed)
+  let word = packCell(newCell(value))
+  result = Atom[T]()
+  result.word.store(word, moRelaxed)
 
 proc load*[T](a: var Atom[T]): T =
   ## Returns the current value (a snapshot; O(1) for thetos containers).
@@ -174,6 +185,8 @@ proc load*[T](a: var Atom[T]): T =
     defer:
       releaseCell(cell)
     result = cell.value
+  else:
+    result = default(T)
 
 proc replaceCell[T](a: var Atom[T], value: sink T): uint64 {.inline.} =
   a.word.exchange(packCell(newCell(value)), moAcquireRelease)
@@ -190,6 +203,8 @@ proc takePrevious[T](old: uint64): T =
     else:
       resetOnError(result):
         result = cell.value
+  else:
+    result = default(T)
 
 proc exchange*[T](a: var Atom[T], value: sink T): T =
   ## Stores `value` and returns the previous value.
@@ -199,10 +214,7 @@ proc store*[T](a: var Atom[T], value: sink T) =
   ## Replaces the value.
   retireCell[T](a.replaceCell(value))
 
-proc update*[T, F](a: var Atom[T], f: F): T {.discardable.} =
-  ## Atomically replaces the value `x` with `f(x)` using a CAS loop and
-  ## returns the stored value. `f` may run several times under contention,
-  ## so it should be free of side effects.
+template updateAtom(a, f: untyped, T: typedesc) =
   while true:
     let cell = acquireCell(a)
     defer:
@@ -223,14 +235,37 @@ proc update*[T, F](a: var Atom[T], f: F): T {.discardable.} =
         return
     retireCell[T](packCell(next))
 
+when defined(nimony):
+  proc update*[T](a: var Atom[T], f: proc(x: T): T {.closure.}): T {.discardable.} =
+    updateAtom(a, f, T)
+
+  proc update*[T](
+      a: var Atom[T], f: proc(x: T): T {.closure, raises.}
+  ): T {.discardable, raises.} =
+    updateAtom(a, f, T)
+
+else:
+  proc update*[T, F](a: var Atom[T], f: F): T {.discardable.} =
+    ## Atomically replaces the value `x` with `f(x)` using a CAS loop and
+    ## returns the stored value. `f` may run several times under contention,
+    ## so it should be free of side effects.
+    updateAtom(a, f, T)
+
 template updateIt*[T](a: var Atom[T], op: untyped): untyped =
   ## Like `update`, with the new value given as an expression of `it`, the
   ## current value: `counter.updateIt(it + 1)`. `op` may be evaluated
   ## several times under contention, so it should be free of side effects.
-  a.update(
-    proc(it {.inject.}: T): T =
-      op
-  )
+  when defined(nimony):
+    block:
+      proc transform(it {.inject.}: T): T {.closure, raises.} =
+        op
+
+      a.update(transform)
+  else:
+    a.update(
+      proc(it {.inject.}: T): T =
+        op
+    )
 
 # AtomRef -----------------------------------------------------------------
 
@@ -248,8 +283,7 @@ type
 
 proc `=destroy`*[T](r: AtomRef[T]) =
   if r.node != nil and dropRef(r.node):
-    {.cast(raises: []), cast(gcsafe).}:
-      `=destroy`(r.node.atom)
+    destroyStored(r.node.atom)
     freeAlignedRaw(r.node, alignof(AtomRefNode[T]))
 
 proc `=wasMoved`*[T](r: var AtomRef[T]) =
@@ -258,7 +292,7 @@ proc `=wasMoved`*[T](r: var AtomRef[T]) =
 proc `=dup`*[T](r: AtomRef[T]): AtomRef[T] =
   if r.node != nil:
     retain(r.node)
-  result.node = r.node
+  result = AtomRef[T](node: r.node)
 
 proc `=copy`*[T](dst: var AtomRef[T], src: AtomRef[T]) =
   if src.node != nil:
@@ -274,20 +308,23 @@ proc newAtomRef*[T](value: sink T): AtomRef[T] =
     b.store(2)
     assert a.load() == 2
 
-  var atom = initAtom(value)
+  let word = packCell(newCell(value))
   let node = cast[ptr AtomRefNode[T]](allocAlignedRaw(
     sizeof(AtomRefNode[T]), alignof(AtomRefNode[T])
   ))
   initRc(node)
-  node.atom = move(atom)
-  result.node = node
+  node.atom.word.store(word, moRelaxed)
+  result = AtomRef[T](node: node)
 
 proc isNil*[T](r: AtomRef[T]): bool {.inline.} =
   ## True for a default-initialized or moved-from handle.
   r.node == nil
 
-proc raiseNilAtomRef() {.noinline, noreturn.} =
-  raise newException(ValueError, "nil AtomRef")
+proc raiseNilAtomRef() {.noinline, noreturn, canRaise.} =
+  when defined(nimony):
+    raise ValueError
+  else:
+    raise newException(ValueError, "nil AtomRef")
 
 template target[T](r: AtomRef[T]): var Atom[T] =
   if r.node == nil:
@@ -298,50 +335,72 @@ template published[T](r: AtomRef[T]) =
   # Release: a reader that sees the new version also sees the new value.
   discard r.node.version.fetchAdd(1, moRelease)
 
-proc load*[T](r: AtomRef[T]): T =
+proc load*[T](r: AtomRef[T]): T {.canRaise.} =
   ## Returns the current value (a snapshot). Raises `ValueError` for a nil
   ## handle, as do the other operations.
   target(r).load()
 
-proc publishReplacement[T](r: AtomRef[T], value: sink T): uint64 =
+proc publishReplacement[T](r: AtomRef[T], value: sink T): uint64 {.canRaise.} =
   # A payload hook may reassign the caller's handle while building the cell.
   let keep = `=dup`(r)
   result = target(keep).replaceCell(value)
   published(keep)
 
-proc store*[T](r: AtomRef[T], value: sink T) =
+proc store*[T](r: AtomRef[T], value: sink T) {.canRaise.} =
   ## Replaces the value.
   retireCell[T](r.publishReplacement(value))
 
-proc exchange*[T](r: AtomRef[T], value: sink T): T =
+proc exchange*[T](r: AtomRef[T], value: sink T): T {.canRaise.} =
   ## Stores `value` and returns the previous value. If copying the previous
   ## value raises, the new value and its version have already been published.
   result = takePrevious[T](r.publishReplacement(value))
 
-proc update*[T, F](r: AtomRef[T], f: F): T {.discardable.} =
-  ## Atomically replaces the value `x` with `f(x)` and returns the stored
-  ## value, like `Atom.update`. `f` may run several times under contention.
+template updateAtomRef(r, f: untyped) =
   # The callback can reassign the handle through which update was called.
   let keep = `=dup`(r)
   result = target(keep).update(f)
   published(keep)
 
+when defined(nimony):
+  proc update*[T](
+      r: AtomRef[T], f: proc(x: T): T {.closure.}
+  ): T {.discardable, raises.} =
+    updateAtomRef(r, f)
+
+  proc update*[T](
+      r: AtomRef[T], f: proc(x: T): T {.closure, raises.}
+  ): T {.discardable, raises.} =
+    updateAtomRef(r, f)
+
+else:
+  proc update*[T, F](r: AtomRef[T], f: F): T {.discardable.} =
+    ## Atomically replaces the value `x` with `f(x)` and returns the stored
+    ## value, like `Atom.update`. `f` may run several times under contention.
+    updateAtomRef(r, f)
+
 template updateIt*[T](r: AtomRef[T], op: untyped): untyped =
   ## Like `update`, with the new value given as an expression of `it`, the
   ## current value. `op` may be evaluated several times under contention.
-  r.update(
-    proc(it {.inject.}: T): T =
-      op
-  )
+  when defined(nimony):
+    block:
+      proc transform(it {.inject.}: T): T {.closure, raises.} =
+        op
 
-proc version*[T](r: AtomRef[T]): int =
+      r.update(transform)
+  else:
+    r.update(
+      proc(it {.inject.}: T): T =
+        op
+    )
+
+proc version*[T](r: AtomRef[T]): int {.canRaise.} =
   ## Number of stores so far. Read it before `load`ing to know that the
   ## snapshot is at least that recent; `refresh` does this for you.
   if r.node == nil:
     raiseNilAtomRef()
   r.node.version.load(moAcquire)
 
-proc refresh*[T](r: AtomRef[T], snapshot: var T, seen: var int): bool =
+proc refresh*[T](r: AtomRef[T], snapshot: var T, seen: var int): bool {.canRaise.} =
   ## Reloads `snapshot` if the atom has been stored to since version `seen`,
   ## and returns true when it did. Checking costs one atomic read, so
   ## holders can call it often and reload only on change. Start `seen` at
@@ -368,13 +427,16 @@ proc `==`*[T](a, b: AtomRef[T]): bool {.inline.} =
 
 proc hash*[T](r: AtomRef[T]): Hash =
   ## Hash of the atom's identity, not of its value.
-  hash(cast[pointer](r.node))
+  when defined(nimony):
+    hash(uint64(cast[uint](r.node)))
+  else:
+    hash(cast[pointer](r.node))
 
-proc `$`*[T](r: AtomRef[T]): string =
+proc `$`*[T](r: AtomRef[T]): string {.canRaise.} =
   if r.node == nil:
     "AtomRef(nil)"
   else:
     var s = "AtomRef("
-    s.addQuoted r.load()
+    s.addStoredQuoted(r.load())
     s.add ")"
     s

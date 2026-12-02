@@ -63,6 +63,30 @@ jobs:
       - name: Run container tests against thetos/local
         run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tpriorityqueue -- $NIM_ARGS -d:thetosTestLocal
 
+  nimony:
+    name: Nimony 0.6.5 (amd64, C backend)
+    runs-on: ubuntu-24.04
+    env:
+      NIMONY_BUILD: 0.6.5-7c20d20f7
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nimony
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 -o nimony.tar.xz \
+            "https://github.com/nim-lang/nimony-website/releases/download/nightly-$NIMONY_BUILD/nimony-$NIMONY_BUILD-linux_amd64.tar.xz"
+          echo "a72ed6324287823bfb86eef1738cdf0a0cd5dab43a41c27eceb94b45550ccf29  nimony.tar.xz" | sha256sum --check
+          tar -xf nimony.tar.xz
+          echo "$RUNNER_TEMP/nimony/bin" >> "$GITHUB_PATH"
+
+      - name: Run Nimony tests with allocation and invariant checks
+        run: |
+          nimony --version
+          for test in tests/nimony/t*.nim; do
+            nimony c -r --path:src -d:thetosTrackAllocs -d:thetosDebug "$test"
+          done
+
   windows-snapshot:
     name: Windows snapshots (amd64, arc)
     runs-on: windows-2025

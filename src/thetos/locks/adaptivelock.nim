@@ -4,7 +4,13 @@
 ## contention, the caller spins briefly and then sleeps. Waiting threads
 ## use shared queues keyed by lock address, so each lock needs just one byte.
 
-import std/[atomics, hashes, locks, monotimes]
+import std/[locks, monotimes]
+import ../private/atomicops
+
+when defined(nimony):
+  {.feature: "lenientnils".}
+else:
+  import std/hashes
 
 type
   AdaptiveLock* = object
@@ -53,7 +59,7 @@ when defined(macosx):
     thread: cuint, option: cint, ms: cuint
   ): cint {.importc: "thread_switch", header: "<mach/mach.h>".}
 
-  var depress {.importc: "SWITCH_OPTION_DEPRESS", header: "<mach/thread_switch.h>".}:
+  let depress {.importc: "SWITCH_OPTION_DEPRESS", header: "<mach/thread_switch.h>".}:
     cint
 elif defined(windows):
   proc switchToThread(): cint {.
@@ -99,9 +105,18 @@ proc tryAcquire*(lock: var AdaptiveLock): bool {.inline, raises: [].} =
   while (state and held) == 0:
     if lock.state.compareExchangeWeak(state, state or held, moAcquire, moRelaxed):
       return true
+  false
 
 proc bucketFor(lock: var AdaptiveLock): ptr WaitBucket {.inline.} =
-  addr waitBuckets[hash(addr lock) and (bucketCount - 1)]
+  when defined(nimony):
+    let address = cast[uint](addr lock)
+    let index =
+      int((address xor (address shr 6) xor (address shr 12)) and uint(bucketCount - 1))
+    # The array never moves. Callers hold the bucket mutex when accessing its queue.
+    {.cast(assumeSync).}:
+      result = addr waitBuckets[index]
+  else:
+    addr waitBuckets[hash(addr lock) and (bucketCount - 1)]
 
 proc park(lock: var AdaptiveLock): Wake =
   let bucket = bucketFor(lock)
@@ -156,7 +171,7 @@ proc releaseSlow(lock: var AdaptiveLock) =
   var waiter: ptr Waiter
   var token = retry
   locks.withLock bucket.mutex:
-    var previous: ptr Waiter
+    var previous: ptr Waiter = nil
     waiter = bucket.head
     while waiter != nil and waiter.lock != addr lock:
       previous = waiter
@@ -198,8 +213,11 @@ template withLock*(lock: var AdaptiveLock, body: untyped) =
   ## Acquires the lock, runs the body and releases it on scope exit.
   let lockAddr = addr lock
   acquire(lockAddr[])
-  {.locks: [lock].}:
-    try:
+  try:
+    when defined(nimony):
       body
-    finally:
-      release(lockAddr[])
+    else:
+      {.locks: [lock].}:
+        body
+  finally:
+    release(lockAddr[])

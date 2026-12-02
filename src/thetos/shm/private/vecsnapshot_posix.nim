@@ -1,16 +1,37 @@
 # POSIX backend, included by vecsnapshot.
 
-proc backingStat(fd: cint): Stat =
+when defined(nimony):
+  const O_ACCMODE = cint(3)
+
+  when defined(linux) and (defined(i386) or defined(arm)):
+    const pwriteName = "pwrite64"
+  else:
+    const pwriteName = "pwrite"
+  proc pwrite(
+    fd: cint, data: pointer, size: csize_t, offset: Off
+  ): int {.importc: pwriteName, sideEffect.}
+
+  proc fsync(fd: cint): cint {.importc, sideEffect.}
+
+  when defined(freebsd):
+    type Statvfs {.importc: "struct statvfs", header: "<sys/statvfs.h>".} = object
+    proc fstatvfs(
+      fd: cint, info: var Statvfs
+    ): cint {.importc, header: "<sys/statvfs.h>".}
+
+proc backingStat(fd: cint): Stat {.canRaise.} =
+  when defined(nimony):
+    result = default(Stat)
   if fstat(fd, result) == -1:
     raiseOSError(osLastError())
 
-proc isNativeShm(fd: cint, info: Stat): bool =
+proc isNativeShm(fd: cint, info: Stat): bool {.canRaise.} =
   when defined(macosx):
     # Darwin reports permission bits but no file type for shm_open objects.
-    (info.st_mode and Mode(S_IFMT)) == 0
+    (info.st_mode and Mode(0o170000)) == 0
   elif defined(freebsd):
     # FreeBSD reports S_IFREG for shared memory, but it has no filesystem.
-    var fs: Statvfs
+    var fs {.noinit.}: Statvfs
     if fstatvfs(fd, fs) == 0:
       return false
     let error = osLastError()
@@ -20,16 +41,25 @@ proc isNativeShm(fd: cint, info: Stat): bool =
   else:
     false
 
-proc mapBytes(fd: cint, size: int, protection: cint): Mapping =
-  let data = mmap(nil, size, protection, MAP_SHARED, fd, 0)
-  if data == MAP_FAILED:
-    raiseOSError(osLastError())
+proc mapBytes(fd: cint, size: int, protection: cint): Mapping {.canRaise.} =
+  when defined(nimony):
+    let data = mmap(nil, csize_t(size), protection, MAP_SHARED, fd, Off(0))
+    if mmapFailed(data):
+      raiseOSError(OSErrorCode(mmapErrno(data)))
+  else:
+    let data = mmap(nil, size, protection, MAP_SHARED, fd, 0)
+    if data == MAP_FAILED:
+      raiseOSError(osLastError())
   Mapping(data: cast[Bytes](data), size: size)
 
-proc writeAllAt(fd: cint, data: Bytes, size, offset: int) =
+proc writeAllAt(fd: cint, data: Bytes, size, offset: int) {.canRaise.} =
   var written = 0
   while written < size:
-    let n = pwrite(fd, addr data[written], size - written, Off(offset + written))
+    when defined(nimony):
+      let n =
+        pwrite(fd, addr data[written], csize_t(size - written), Off(offset + written))
+    else:
+      let n = pwrite(fd, addr data[written], size - written, Off(offset + written))
     if n == 0:
       raiseOSError(OSErrorCode(EIO), "empty write to snapshot destination")
     if n < 0:
@@ -39,7 +69,7 @@ proc writeAllAt(fd: cint, data: Bytes, size, offset: int) =
     else:
       written += n
 
-proc writeFileSnapshot(fd: cint, values: TrieVec[uint32], count: uint64) =
+proc writeFileSnapshot(fd: cint, values: TrieVec[uint32], count: uint64) {.canRaise.} =
   var offset = 0
   # Grow the empty file in order. Each offset is also EOF for Linux O_APPEND.
   for data, size in encodedChunks(values, count):
@@ -52,7 +82,7 @@ proc writeFileSnapshot(fd: cint, values: TrieVec[uint32], count: uint64) =
     if error != OSErrorCode(EINTR):
       raiseOSError(error)
 
-proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) =
+proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) {.canRaise.} =
   ## Writes one snapshot into a fresh, exclusively held, empty read/write
   ## descriptor. Borrows `fd` and preserves its file offset. Publish the
   ## descriptor only after success. File-backed writes check for writeback
@@ -61,7 +91,7 @@ proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) =
   ## and `OSError` for system call failures.
   let info = backingStat(fd)
   if info.st_size != 0:
-    raise newException(ValueError, "snapshot destination must be empty")
+    invalidSnapshot("snapshot destination must be empty")
   let flags = fcntl(fd, F_GETFL)
   if flags == -1:
     raiseOSError(osLastError())
@@ -75,34 +105,37 @@ proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) =
       OSErrorCode(EINVAL), "snapshot destination needs a file or shared memory"
     )
 
-  try:
-    if nativeShm:
-      # Native shared-memory descriptors have no filesystem writeback.
-      if ftruncate(fd, Off(size)) == -1:
-        raiseOSError(osLastError())
-      let mapping = mapBytes(fd, size, PROT_READ or PROT_WRITE)
-      writeMappedSnapshot(mapping, values, count)
-    else:
-      writeFileSnapshot(fd, values, count)
-  except OSError:
-    # Best effort. A full filesystem can also fail to truncate, and some
-    # shared-memory objects can be sized only once.
-    discard ftruncate(fd, 0)
-    raise
+  var complete = false
+  defer:
+    if not complete:
+      # Best effort. A full filesystem can also fail to truncate, and some
+      # shared-memory objects can be sized only once.
+      discard ftruncate(fd, Off(0))
+  if nativeShm:
+    # Native shared-memory descriptors have no filesystem writeback.
+    if ftruncate(fd, Off(size)) == -1:
+      raiseOSError(osLastError())
+    let mapping = mapBytes(fd, size, PROT_READ or PROT_WRITE)
+    writeMappedSnapshot(mapping, values, count)
+  else:
+    writeFileSnapshot(fd, values, count)
+  complete = true
 
-proc openUint32Snapshot*(fd: cint): Uint32Snapshot =
+proc openUint32Snapshot*(fd: cint): Uint32Snapshot {.canRaise.} =
   ## Validates and maps an immutable snapshot. Borrows `fd` without seeking.
   ## The caller may close it immediately, including after an error. The backing
   ## object must stay immutable from this call until the last view is released.
   ## Raises `ValueError` for invalid bytes and `OSError` for system call failures.
   let available = backingStat(fd).st_size
   if available < headerSize:
-    raise newException(ValueError, "truncated vector snapshot header")
+    invalidSnapshot("truncated vector snapshot header")
   # Read only the header before trusting its count or reserving address space.
   let header = mapBytes(fd, headerSize, PROT_READ)
   let count = readCount(header.data)
   let size = snapshotSize(count)
   if Off(size) > available:
-    raise newException(ValueError, "truncated vector snapshot payload")
+    invalidSnapshot("truncated vector snapshot payload")
   if count > 0:
-    result.mapping = box(mapBytes(fd, size, PROT_READ))
+    result = Uint32Snapshot(mapping: box(mapBytes(fd, size, PROT_READ)))
+  else:
+    result = default(Uint32Snapshot)

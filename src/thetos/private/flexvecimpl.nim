@@ -7,32 +7,66 @@ const
   flexWidth = 1 shl flexBits
   extraSteps = 2 ## extra nodes a concatenation may leave per level (RRB e_max)
 
-template leafBits(T: typedesc): int =
+template leafBits(T: untyped): int =
   when sizeof(T) == 1 and supportsCopyMem(T): 7 else: flexBits
 
-template leafWidth(T: typedesc): int =
+template leafWidth(T: untyped): int =
   1 shl leafBits(T)
 
-template childShift(T: typedesc, level: int): int =
+template childShift(T: untyped, level: int): int =
   ## Inner levels advance by flexBits. The lowest level indexes full leaves.
   level + (leafBits(T) - flexBits)
 
-type
-  MultiKeyHeader {.pure, inheritable.} = object
-    code*: uint64
+when defined(nimony):
+  # Nimony's public facade excludes helpers shared with other containers.
+  {.pragma: hideFlexHelper.}
+else:
+  # On Nim 2 the helpers stay private and are available through {.all.} imports.
+  macro hideFlexHelper(declaration: untyped): untyped =
+    result = declaration
+    result[0] = result[0][1]
 
-  MultiKey[K] = object of MultiKeyHeader
+type
+  MultiKeyObject[K] = object
+    code*: uint64
     key*: K
 
-  MultiEntry[K, V] = object ## Only the first value in a key's run owns a key header.
-    head*: Box[MultiKey[K]]
+  MultiEntryHeader {.pure, inheritable.} = object
+
+  MultiEntryObject[K, V] = object of MultiEntryHeader
+    ## Only the first value in a key's run owns a key header.
+    head*: Box[MultiKeyObject[K]]
     value*: V
 
-template hasKeyHeaders(T: typedesc): bool =
-  when compiles(default(T).head[]):
-    typeof(default(T).head[]) is MultiKeyHeader
+when defined(nimony):
+  type
+    MultiKey*[K] = MultiKeyObject[K]
+    MultiEntry*[K, V] = MultiEntryObject[K, V]
+
+else:
+  type
+    MultiKey[K] = MultiKeyObject[K]
+    MultiEntry[K, V] = MultiEntryObject[K, V]
+
+template hasKeyHeaders(T: untyped): bool =
+  T is MultiEntryHeader
+
+when defined(nimony):
+  import std/assertions
+
+  template flexAssert(cond: bool, message: string = "") =
+    assert cond, message
+
+else:
+  template flexAssert(cond: bool, message: string = "") =
+    doAssert cond, message
+
+template multiBoxValue*(b: untyped): untyped {.hideFlexHelper.} =
+  # Internal callers have already established that this box is populated.
+  when defined(nimony):
+    nonEmptyBoxValue(b)
   else:
-    false
+    b[]
 
 type
   FlexNode[T] = object
@@ -70,7 +104,20 @@ type
     ## `pushFront` and repeated small `drop`s are amortized O(1). Indexing
     ## and concatenation cost slightly more, and values are one word larger.
 
-template hasHead(H: typedesc): bool =
+when not defined(nimony):
+  # Nim 2 requires defaults when callers explicitly specify the element type.
+  # Nimony currently rejects defaults in generic proc declarations.
+  macro flexLayoutDefaults(declaration: untyped): untyped =
+    result = declaration
+    for param in result[2]:
+      if param[0].eqIdent("H") or param[0].eqIdent("G"):
+        param[^2] = ident("auto")
+        param[^1] = bindSym("FlexNoHead")
+
+else:
+  {.pragma: flexLayoutDefaults.}
+
+template hasHead(H: untyped): bool =
   H is FlexWithHead
 
 # Public operations default to the vector layout for calls with explicit
@@ -80,14 +127,14 @@ template hasHead(H: typedesc): bool =
 # `sizes[k]` is the number of elements in children 0..k; it is only
 # meaningful while `relaxed` is set. Leaves: header | elements.
 
-template childArr[T](n: FlexPtr[T]): ptr UncheckedArray[FlexPtr[T]] =
+func childArr[T](n: FlexPtr[T]): ptr UncheckedArray[FlexPtr[T]] {.inline.} =
   cast[ptr UncheckedArray[FlexPtr[T]]](cast[uint](n) + uint(sizeof(FlexNode[T])))
 
-template sizeArr[T](n: FlexPtr[T]): ptr UncheckedArray[int] =
+func sizeArr[T](n: FlexPtr[T]): ptr UncheckedArray[int] {.inline.} =
   cast[ptr UncheckedArray[int]](cast[uint](n) +
     uint(sizeof(FlexNode[T]) + flexWidth * sizeof(pointer)))
 
-template elemArr[T](n: FlexPtr[T]): ptr UncheckedArray[T] =
+func elemArr[T](n: FlexPtr[T]): ptr UncheckedArray[T] {.inline.} =
   cast[ptr UncheckedArray[T]](cast[uint](n) +
     uint(alignUp(sizeof(FlexNode[T]), alignof(T))))
 
@@ -95,11 +142,12 @@ proc lastKeyHash[K, V](n: FlexPtr[MultiEntry[K, V]], code: var uint64): bool =
   if n.leaf:
     for i in countdown(n.count - 1, 0):
       if not n.elemArr[i].head.isEmpty:
-        code = n.elemArr[i].head[].code
+        code = multiBoxValue(n.elemArr[i].head).code
         return true
   elif n.hasKeys:
     code = n.lastHash
     return true
+  false
 
 template refreshLastHash[T](n: FlexPtr[T]) =
   when hasKeyHeaders(T):
@@ -110,8 +158,8 @@ template refreshLastHash[T](n: FlexPtr[T]) =
         break
 
 proc allocFlexLeaf[T](): FlexPtr[T] =
-  static:
-    doAssert alignof(T) <= 16, "element alignment above 16 is unsupported"
+  when alignof(T) > 16:
+    {.error: "element alignment above 16 is unsupported".}
   result = cast[FlexPtr[T]](allocRaw(
     alignUp(sizeof(FlexNode[T]), alignof(T)) + leafWidth(T) * sizeof(T)
   ))
@@ -132,8 +180,7 @@ proc release[T](n: FlexPtr[T]) {.raises: [], gcsafe.} =
     if n.leaf:
       let es = n.elemArr
       for i in 0 ..< n.count:
-        {.cast(raises: []), cast(gcsafe).}:
-          `=destroy`(es[i])
+        destroyStored(es[i])
     else:
       let cs = n.childArr
       for i in 0 ..< n.count:
@@ -142,6 +189,7 @@ proc release[T](n: FlexPtr[T]) {.raises: [], gcsafe.} =
 
 proc subtreeSize[T](n: FlexPtr[T], shift: int): int =
   ## Number of elements below `n`, a node at level `shift`.
+  result = 0
   var n = n
   var s = shift
   while s > 0:
@@ -150,7 +198,7 @@ proc subtreeSize[T](n: FlexPtr[T], shift: int): int =
     result += (n.count - 1) shl childShift(T, s)
     n = n.childArr[n.count - 1]
     s -= flexBits
-  result + n.count
+  result += n.count
 
 proc childStart[T](n: FlexPtr[T], s, j: int): int {.inline.} =
   if n.relaxed:
@@ -166,7 +214,7 @@ proc childSize[T](n: FlexPtr[T], s, j: int): int =
   else:
     subtreeSize(n.childArr[j], s - flexBits)
 
-proc findChild[T](n: FlexPtr[T], s, idx: int): (int, int) {.inline.} =
+func findChild[T](n: FlexPtr[T], s, idx: int): (int, int) {.inline.} =
   ## Child of the inner node `n` (level `s`) holding element `idx`, and the
   ## element's index inside that child.
   let bits = childShift(T, s)
@@ -190,6 +238,7 @@ proc finishInner[T](n: FlexPtr[T], s: int, sizes: openArray[int]): int {.discard
   ## Fills the size table of a freshly built inner node from the sizes of
   ## its children, marks it regular when every child but the last is full,
   ## and returns its size.
+  result = 0
   var regular = true
   for k in 0 ..< n.count:
     if k < n.count - 1 and sizes[k] != 1 shl childShift(T, s):
@@ -200,13 +249,16 @@ proc finishInner[T](n: FlexPtr[T], s: int, sizes: openArray[int]): int {.discard
   refreshLastHash(n)
 
 proc finishInner[T](n: FlexPtr[T], s: int): int {.discardable.} =
-  var sizes {.noinit.}: array[flexWidth, int]
+  when defined(nimony):
+    var sizes = default(array[flexWidth, int])
+  else:
+    var sizes {.noinit.}: array[flexWidth, int]
   for k in 0 ..< n.count:
     sizes[k] = subtreeSize(n.childArr[k], s - flexBits)
   finishInner(n, s, toOpenArray(sizes, 0, n.count - 1))
 
 proc relax[T](n: FlexPtr[T], s: int) =
-  finishInner(n, s)
+  discard finishInner(n, s)
   n.relaxed = true
 
 proc clone[T](n: FlexPtr[T], count: int): FlexPtr[T] {.noinline.} =
@@ -241,13 +293,13 @@ proc ensureOwned[T](slot: var FlexPtr[T]) =
     release(slot)
     slot = c
 
-proc `=destroy`*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]) =
+proc `=destroy`*[T, H](v: FlexImpl[T, H]) =
   release(v.root)
   release(v.tail)
   when hasHead(H):
     release(v.head)
 
-proc `=wasMoved`*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H]) =
+proc `=wasMoved`*[T, H](v: var FlexImpl[T, H]) =
   v.size = 0
   v.shift = 0
   v.root = nil
@@ -255,21 +307,21 @@ proc `=wasMoved`*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H]) =
   when hasHead(H):
     v.head = nil
 
-proc `=dup`*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): FlexImpl[T, H] =
+proc `=dup`*[T, H](v: FlexImpl[T, H]): FlexImpl[T, H] =
   if v.root != nil:
     retain(v.root)
   if v.tail != nil:
     retain(v.tail)
-  result.size = v.size
-  result.shift = v.shift
-  result.root = v.root
-  result.tail = v.tail
   when hasHead(H):
     if v.head != nil:
       retain(v.head)
-    result.head = v.head
+    result = FlexImpl[T, H](
+      size: v.size, shift: v.shift, root: v.root, tail: v.tail, head: v.head
+    )
+  else:
+    result = FlexImpl[T, H](size: v.size, shift: v.shift, root: v.root, tail: v.tail)
 
-proc `=copy`*[T; H: auto = FlexNoHead](dst: var FlexImpl[T, H], src: FlexImpl[T, H]) =
+proc `=copy`*[T, H](dst: var FlexImpl[T, H], src: FlexImpl[T, H]) =
   if src.root != nil:
     retain(src.root)
   if src.tail != nil:
@@ -287,19 +339,19 @@ proc `=copy`*[T; H: auto = FlexNoHead](dst: var FlexImpl[T, H], src: FlexImpl[T,
 
 proc initFlexVec*[T](): FlexVec[T] =
   ## Returns an empty vector. `default(FlexVec[T])` is also empty.
-  discard
+  FlexVec[T]()
 
 proc initFlexDeque*[T](): FlexDeque[T] =
   ## Returns an empty deque. `default(FlexDeque[T])` is also empty.
-  discard
+  FlexDeque[T]()
 
-proc len*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): int {.inline.} =
+proc len*[T; H](v: FlexImpl[T, H]): int {.inline, flexLayoutDefaults.} =
   v.size
 
-proc high*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): int {.inline.} =
+proc high*[T; H](v: FlexImpl[T, H]): int {.inline, flexLayoutDefaults.} =
   v.size - 1
 
-proc low*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): int {.inline.} =
+proc low*[T; H](v: FlexImpl[T, H]): int {.inline, flexLayoutDefaults.} =
   0
 
 proc headLen[T, H](v: FlexImpl[T, H]): int {.inline.} =
@@ -308,7 +360,7 @@ proc headLen[T, H](v: FlexImpl[T, H]): int {.inline.} =
   else:
     0
 
-template tailStart(v: FlexImpl): int =
+template tailStart(v: untyped): int =
   ## Index of the first element in the tail.
   (if v.tail == nil: 0 else: v.size - v.tail.count)
 
@@ -318,7 +370,7 @@ proc findKeyStart[K, V](
   ## Local offset of the first qualifying run header, or -1.
   if n.leaf:
     for i in start ..< n.count:
-      if not n.elemArr[i].head.isEmpty and n.elemArr[i].head[].code >= code:
+      if not n.elemArr[i].head.isEmpty and multiBoxValue(n.elemArr[i].head).code >= code:
         return i
   elif n.hasKeys and n.lastHash >= code:
     let (first, offset) = findChild(n, level, start)
@@ -330,7 +382,9 @@ proc findKeyStart[K, V](
       skip = 0
   -1
 
-proc nextKeyStart[K, V](v: FlexVec[MultiEntry[K, V]], start: int, code: uint64): int =
+proc nextKeyStart*[K, V](
+    v: FlexVec[MultiEntry[K, V]], start: int, code: uint64
+): int {.hideFlexHelper.} =
   ## First run header at or after start with hash >= code, or the vector length.
   if start >= v.size:
     return v.size
@@ -345,7 +399,7 @@ proc nextKeyStart[K, V](v: FlexVec[MultiEntry[K, V]], start: int, code: uint64):
   else:
     v.size
 
-proc leafAt[T](root: FlexPtr[T], shift, idx: int): (FlexPtr[T], int) =
+func leafAt[T](root: FlexPtr[T], shift, idx: int): (FlexPtr[T], int) =
   ## The leaf holding element `idx` of the tree and the index of its first
   ## element.
   var n = root
@@ -362,17 +416,17 @@ template checkFlexIndex(v, i: untyped) =
   if i < 0 or i >= v.size:
     raiseIndex(i, v.size)
 
-proc `[]`*[T; H: auto = FlexNoHead](v: FlexImpl[T, H], i: Natural): lent T =
+proc elementPtr[T, H](v: FlexImpl[T, H], i: Natural): ptr T =
   checkFlexIndex(v, i)
   let off = v.size - v.tail.count # the tail exists once the index is valid
   if i >= off:
-    return v.tail.elemArr[i - off]
+    return addr v.tail.elemArr[i - off]
   var idx = int(i)
   when hasHead(H):
     let head = v.head
     if head != nil:
       if idx < head.count:
-        return head.elemArr[idx]
+        return addr head.elemArr[idx]
       idx -= head.count
   var n = v.root
   var s = v.shift
@@ -381,17 +435,20 @@ proc `[]`*[T; H: auto = FlexNoHead](v: FlexImpl[T, H], i: Natural): lent T =
     idx = local
     n = n.childArr[j]
     s -= flexBits
-  n.elemArr[idx]
+  addr n.elemArr[idx]
 
-proc writableValue[T](v: var FlexVec[T], i: Natural): var T =
+proc `[]`*[T; H](v: FlexImpl[T, H], i: Natural): lent T {.flexLayoutDefaults.} =
+  elementPtr(v, i)[]
+
+proc writableElem[T](v: var FlexVec[T], i: Natural): ptr T =
   # Only for element types without subtree metadata to update after a write.
-  static:
-    doAssert not hasKeyHeaders(T)
+  when hasKeyHeaders(T):
+    {.error: "writable value requires an element without key headers".}
   checkFlexIndex(v, i)
   let off = v.size - v.tail.count
   if i >= off:
     ensureOwned(v.tail)
-    return v.tail.elemArr[i - off]
+    return addr v.tail.elemArr[i - off]
   var slot = addr v.root
   var idx = int(i)
   var s = v.shift
@@ -402,32 +459,39 @@ proc writableValue[T](v: var FlexVec[T], i: Natural): var T =
     idx = local
     s -= flexBits
   ensureOwned(slot[])
-  return slot[].elemArr[idx]
+  return addr slot[].elemArr[idx]
 
-proc `[]`*[T; H: auto = FlexNoHead](v: FlexImpl[T, H], i: BackwardsIndex): lent T =
-  v[v.size - int(i)]
+proc writableValue*[T](v: var FlexVec[T], i: Natural): var T {.hideFlexHelper.} =
+  writableElem(v, i)[]
 
-proc first*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): lent T =
+proc `[]`*[T; H](v: FlexImpl[T, H], i: BackwardsIndex): lent T {.flexLayoutDefaults.} =
+  let index = v.size - int(i)
+  if index < 0:
+    raiseIndex(index, v.size)
+  v[Natural(index)]
+
+proc first*[T; H](v: FlexImpl[T, H]): lent T {.flexLayoutDefaults.} =
   v[0]
 
-proc last*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): lent T =
-  v[v.size - 1]
+proc last*[T; H](v: FlexImpl[T, H]): lent T {.flexLayoutDefaults.} =
+  v[^1]
 
-proc get*[T; H: auto = FlexNoHead](v: FlexImpl[T, H], i: int): Option[T] =
+proc get*[T; H](v: FlexImpl[T, H], i: int): Option[T] {.flexLayoutDefaults.} =
   ## Element `i`, or `none` when `i` is out of range (including negative).
   if i >= 0 and i < v.len:
-    option(ownedCopy(v[i]))
+    storedOption(ownedCopy(v[i]))
   else:
-    none(T)
+    none[T]()
 
-proc getOrDefault*[T; H: auto = FlexNoHead](
-    v: FlexImpl[T, H], i: int, def: T = default(T)
-): T =
+proc getOrDefault*[T; H](v: FlexImpl[T, H], i: int, def: T): T {.flexLayoutDefaults.} =
   ## Element `i`, or `def` when `i` is out of range (including negative).
   if i >= 0 and i < v.len:
     v[i]
   else:
     def
+
+proc getOrDefault*[T; H](v: FlexImpl[T, H], i: int): T {.flexLayoutDefaults.} =
+  getOrDefault(v, i, default(T))
 
 proc newPath[T](level: int, node: FlexPtr[T]): FlexPtr[T] =
   if level == 0:
@@ -480,7 +544,7 @@ proc pushLeaf[T](root: var FlexPtr[T], shift: var int, leaf: FlexPtr[T]) =
     top.childArr[0] = root
     top.childArr[1] = newPath(shift, leaf)
     top.count = 2
-    finishInner(top, shift + flexBits)
+    discard finishInner(top, shift + flexBits)
     root = top
     shift += flexBits
 
@@ -494,9 +558,9 @@ proc normalize[T](root: var FlexPtr[T], shift: var int) =
     shift -= flexBits
 
 proc raiseFlexOverflow() {.noinline, noreturn.} =
-  raise newException(OverflowDefect, "FlexVec length exceeds high(int)")
+  raiseOverflow("FlexVec length exceeds high(int)")
 
-proc add*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H], x: sink T) =
+proc add*[T; H](v: var FlexImpl[T, H], x: sink T) {.flexLayoutDefaults.} =
   ## Appends `x` to this vector value only; other copies are not affected.
   # Keep the incoming value owned locally while a shared leaf is copied.
   var value = x
@@ -516,7 +580,7 @@ proc add*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H], x: sink T) =
   inc v.tail.count
   inc v.size
 
-proc add*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H], xs: openArray[T]) =
+proc add*[T; H](v: var FlexImpl[T, H], xs: openArray[T]) {.flexLayoutDefaults.} =
   ## Appends every element of `xs` to this vector value only.
   if xs.len > high(int) - v.size:
     raiseFlexOverflow()
@@ -546,7 +610,7 @@ proc assocRec[T](slot: var FlexPtr[T], s, idx: int, value: var T) =
     assocRec(slot.childArr[j], s - flexBits, local, value)
     refreshLastHash(slot)
 
-proc `[]=`*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H], i: Natural, x: sink T) =
+proc `[]=`*[T; H](v: var FlexImpl[T, H], i: Natural, x: sink T) {.flexLayoutDefaults.} =
   ## Replaces element `i` in this vector value only.
   var value = x
   defer:
@@ -665,7 +729,7 @@ proc treeDrop[T](node: FlexPtr[T], s, n: int): FlexPtr[T] =
     result.childArr[k - j] = node.childArr[k]
     retain(node.childArr[k])
   result.count = node.count - j
-  finishInner(result, s)
+  discard finishInner(result, s)
 
 proc dropFront[T, H](v: var FlexImpl[T, H], n: int, toHead = true) =
   ## Removes the first `n` elements. With `toHead`, what is left of a
@@ -680,7 +744,7 @@ proc dropFront[T, H](v: var FlexImpl[T, H], n: int, toHead = true) =
   let hc = v.headLen
   when hasHead(H):
     if n <= hc:
-      let head = (if n == hc: nil else: treeDrop(v.head, 0, n))
+      let head: FlexPtr[T] = (if n == hc: nil else: treeDrop(v.head, 0, n))
       release(v.head)
       v.head = head
       v.size -= n
@@ -706,7 +770,7 @@ proc dropFront[T, H](v: var FlexImpl[T, H], n: int, toHead = true) =
       let next = start + leaf.count
       var head =
         (if m == start: (retain(leaf); leaf) else: treeDrop(leaf, 0, m - start))
-      var root: FlexPtr[T]
+      var root: FlexPtr[T] = nil
       var shift = 0
       if next < off - hc:
         root = treeDrop(v.root, v.shift, next)
@@ -752,12 +816,18 @@ proc `=destroy`[T](b: MergeBuf[T]) =
   for i in 0 ..< b.len:
     release(b.nodes[i])
 
+proc `=wasMoved`[T](b: var MergeBuf[T]) =
+  b.len = 0
+
 proc `=copy`[T](dst: var MergeBuf[T], src: MergeBuf[T]) {.error.}
 
 proc executePlan[T](all: openArray[FlexPtr[T]], level: int, res: var MergeBuf[T]) =
   ## Redistributes the slots of the nodes in `all` (borrowed, at `level`)
   ## into owned nodes in `res`, reusing nodes that need no change.
-  var plan {.noinit.}: array[maxMerge, int]
+  when defined(nimony):
+    var plan = default(array[maxMerge, int])
+  else:
+    var plan {.noinit.}: array[maxMerge, int]
   var total = 0
   for i, n in all:
     plan[i] = n.count
@@ -832,7 +902,10 @@ proc rebalance[T](left, center, right: FlexPtr[T], s: int): FlexPtr[T] =
   defer:
     release(center)
   assert center.count <= 2
-  var all {.noinit.}: array[maxMerge, FlexPtr[T]]
+  when defined(nimony):
+    var all = default(array[maxMerge, FlexPtr[T]])
+  else:
+    var all {.noinit.}: array[maxMerge, FlexPtr[T]]
   var count = 0
   if left != nil:
     for k in 0 ..< left.count - 1:
@@ -845,10 +918,10 @@ proc rebalance[T](left, center, right: FlexPtr[T], s: int): FlexPtr[T] =
     for k in 1 ..< right.count:
       all[count] = right.childArr[k]
       inc count
-  var nodes: MergeBuf[T]
+  var nodes = MergeBuf[T]()
   executePlan(toOpenArray(all, 0, count - 1), s - flexBits, nodes)
   result = allocFlexInner[T]()
-  var sizes: array[2, int]
+  var sizes = default(array[2, int])
   var k = 0
   while k < nodes.len:
     let n = allocFlexInner[T]()
@@ -861,7 +934,7 @@ proc rebalance[T](left, center, right: FlexPtr[T], s: int): FlexPtr[T] =
     result.childArr[result.count] = n
     inc result.count
   nodes.len = 0 # handed to the new nodes
-  finishInner(result, s + flexBits, toOpenArray(sizes, 0, result.count - 1))
+  discard finishInner(result, s + flexBits, toOpenArray(sizes, 0, result.count - 1))
 
 proc concatSub[T](left: FlexPtr[T], ls: int, right: FlexPtr[T], rs: int): FlexPtr[T] =
   ## Concatenates `left` (level `ls`) and `right` (level `rs`) into a new
@@ -891,7 +964,7 @@ proc concatSub[T](left: FlexPtr[T], ls: int, right: FlexPtr[T], rs: int): FlexPt
       result.childArr[0] = left
       result.childArr[1] = right
       result.count = 2
-    finishInner(result, flexBits)
+    discard finishInner(result, flexBits)
   else:
     let c = concatSub(
       left.childArr[left.count - 1], ls - flexBits, right.childArr[0], rs - flexBits
@@ -907,7 +980,7 @@ proc concatTrees[T](
   normalize(root, shift)
   (root, shift)
 
-proc add*[T; H, G: auto = FlexNoHead](v: var FlexImpl[T, H], w: FlexImpl[T, G]) =
+proc add*[T; H; G](v: var FlexImpl[T, H], w: FlexImpl[T, G]) {.flexLayoutDefaults.} =
   ## Appends every element of `w` to this vector value only, in O(log n).
   if w.size > high(int) - v.size:
     raiseFlexOverflow()
@@ -943,9 +1016,7 @@ proc add*[T; H, G: auto = FlexNoHead](v: var FlexImpl[T, H], w: FlexImpl[T, G]) 
     return
   # The left tree is the tree of `v` followed by its tail and the head of
   # `w`; the head of `v` stays in place.
-  var left: FlexVec[T]
-  left.root = v.root
-  left.shift = v.shift
+  var left = FlexVec[T](root: v.root, shift: v.shift)
   when supportsCopyMem(T):
     # Concatenation cannot fail part way, so hand `v`'s references to the
     # left tree; nodes only `v` owns are then edited in place.
@@ -1005,20 +1076,21 @@ proc prepend[T](v: var FlexDeque[T], x: sink T) =
     moveMem(addr es[1], addr es[0], v.head.count * sizeof(T))
   else:
     for k in countdown(v.head.count, 1):
-      es[k] = move(es[k - 1])
+      var value = move(es[k - 1])
+      es[k] = move(value)
   es[0] = move(value)
   inc v.head.count
   inc v.size
 
-proc `&`*[T; H, G: auto = FlexNoHead](
+proc `&`*[T; H; G](
     a: sink FlexImpl[T, H], b: FlexImpl[T, G]
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Concatenation in O(log n). The result has the type of `a`.
   result = a
   resetOnError(result):
     result.add(b)
 
-proc pop*[T; H: auto = FlexNoHead](v: var FlexImpl[T, H]): T =
+proc pop*[T; H](v: var FlexImpl[T, H]): T {.flexLayoutDefaults.} =
   ## Removes and returns the last element.
   if v.size == 0:
     raiseIndex(0, 0)
@@ -1045,7 +1117,8 @@ proc popFirst*[T](v: var FlexDeque[T]): T =
         moveMem(addr es[0], addr es[1], (front.count - 1) * sizeof(T))
       else:
         for i in 1 ..< front.count:
-          es[i - 1] = move(es[i])
+          var value = move(es[i])
+          es[i - 1] = move(value)
       dec front.count
       dec v.size
   else:
@@ -1063,13 +1136,19 @@ proc pushBack*[T](v: sink FlexVec[T], x: sink T): FlexVec[T] {.inline.} =
   # Keep pushBack[T] usable as a concrete proc value for FlexVec callers.
   pushBackImpl(v, x)
 
-proc pushBack*[T](v: sink FlexImpl[T, auto], x: sink T): auto {.inline.} =
-  ## Returns a vector or deque with `x` appended.
-  pushBackImpl(v, x)
+when defined(nimony):
+  proc pushBack*[T, H](v: sink FlexImpl[T, H], x: sink T): FlexImpl[T, H] {.inline.} =
+    ## Returns a vector or deque with `x` appended.
+    pushBackImpl(v, x)
 
-proc pushFront*[T; H: auto = FlexNoHead](
+else:
+  proc pushBack*[T](v: sink FlexImpl[T, auto], x: sink T): auto {.inline.} =
+    ## Returns a vector or deque with `x` appended.
+    pushBackImpl(v, x)
+
+proc pushFront*[T; H](
     v: sink FlexImpl[T, H], x: sink T
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns a vector with `x` prepended: O(log n) for a `FlexVec`, amortized
   ## O(1) for a `FlexDeque`.
   when hasHead(H):
@@ -1077,11 +1156,12 @@ proc pushFront*[T; H: auto = FlexNoHead](
     resetOnError(result):
       result.prepend(x)
   else:
+    result = FlexImpl[T, H]()
     resetOnError(result):
       result.add(x)
       result.add(v)
 
-proc popBack*[T; H: auto = FlexNoHead](v: sink FlexImpl[T, H]): FlexImpl[T, H] =
+proc popBack*[T; H](v: sink FlexImpl[T, H]): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns a vector without its last element.
   if v.size == 0:
     raiseIndex(0, 0)
@@ -1089,26 +1169,42 @@ proc popBack*[T; H: auto = FlexNoHead](v: sink FlexImpl[T, H]): FlexImpl[T, H] =
   resetOnCopyError(T, result):
     truncate(result, result.size - 1)
 
-proc put*[T; H: auto = FlexNoHead](
+proc put*[T; H](
     v: sink FlexImpl[T, H], i: Natural, x: sink T
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns a vector with element `i` replaced by `x`.
   result = v
   resetOnError(result):
     result[i] = x
 
-proc update*[T, F; H: auto = FlexNoHead](
-    v: sink FlexImpl[T, H], i: Natural, f: F
-): FlexImpl[T, H] =
-  ## Returns a vector with element `i` replaced by `f(v[i])`.
+template updateFlexValue(v, i, f: untyped) =
   result = v
   resetOnError(result):
     let next = f(result[i])
     result[i] = next
 
-template updateIt*[T; H: auto = FlexNoHead](
+when defined(nimony):
+  # An explicit proc type gives Nimony a type for inline callbacks.
+  proc update*[T, H](
+      v: sink FlexImpl[T, H], i: Natural, f: proc(x: T): T {.closure.}
+  ): FlexImpl[T, H] =
+    updateFlexValue(v, i, f)
+
+  proc update*[T, H](
+      v: sink FlexImpl[T, H], i: Natural, f: proc(x: T): T {.closure, raises.}
+  ): FlexImpl[T, H] {.raises.} =
+    updateFlexValue(v, i, f)
+
+else:
+  proc update*[T, F; H](
+      v: sink FlexImpl[T, H], i: Natural, f: F
+  ): FlexImpl[T, H] {.flexLayoutDefaults, canRaise.} =
+    ## Returns a vector with element `i` replaced by `f(v[i])`.
+    updateFlexValue(v, i, f)
+
+template updateIt*[T; H](
     v: FlexImpl[T, H], i: Natural, op: untyped
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Like `update`, with the new element given as an expression of `it`,
   ## the current element: `v.updateIt(2, it * 10)`.
   block:
@@ -1116,36 +1212,36 @@ template updateIt*[T; H: auto = FlexNoHead](
     let index = i
     resetOnError(updated):
       let it {.inject.} = ownedCopy(updated[index])
-      var next: typeof(it)
+      var next: T
       resetOnError(next):
         next = op
       updated[index] = move(next)
     updated
 
-proc take*[T; H: auto = FlexNoHead](
+proc take*[T; H](
     v: sink FlexImpl[T, H], n: Natural
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns the first `n` elements, in O(log n).
   result = v
   resetOnError(result):
     truncate(result, n)
 
-proc drop*[T; H: auto = FlexNoHead](
+proc drop*[T; H](
     v: sink FlexImpl[T, H], n: Natural
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns all but the first `n` elements, in O(log n).
   result = v
   resetOnError(result):
     dropFront(result, n)
 
-proc `[]`*[T; U, V: Ordinal, H: auto = FlexNoHead](
+proc `[]`*[T; U, V: Ordinal, H](
     v: FlexImpl[T, H], s: HSlice[U, V]
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns elements `s.a .. s.b` (`^i` indices allowed), in O(log n).
   let a = (when U is BackwardsIndex: v.size - int(s.a) else: int(s.a))
   let b = (when V is BackwardsIndex: v.size - int(s.b) else: int(s.b))
   if b < a:
-    return
+    return FlexImpl[T, H]()
   if a < 0 or a >= v.size:
     raiseIndex(a, v.size)
   if b >= v.size:
@@ -1155,9 +1251,9 @@ proc `[]`*[T; U, V: Ordinal, H: auto = FlexNoHead](
     dropFront(result, a)
     truncate(result, b - a + 1)
 
-proc insert*[T; H: auto = FlexNoHead](
+proc insert*[T; H](
     v: sink FlexImpl[T, H], i: Natural, x: sink T
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns a vector with `x` inserted before element `i` (`i == len`
   ## appends), in O(log n).
   result = v
@@ -1173,9 +1269,9 @@ proc insert*[T; H: auto = FlexNoHead](
         result.add(move(value))
         result.add(right)
 
-proc erase*[T; H: auto = FlexNoHead](
+proc erase*[T; H](
     v: sink FlexImpl[T, H], i: Natural
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Returns a vector without element `i`, in O(log n).
   result = v
   resetOnError(result):
@@ -1186,9 +1282,9 @@ proc erase*[T; H: auto = FlexNoHead](
       truncate(result, i)
       result.add(right)
 
-proc splice*[T; H, G: auto = FlexNoHead](
+proc splice*[T; H; G](
     v: sink FlexImpl[T, H], start, deleteCount: Natural, replacement: FlexImpl[T, G]
-): FlexImpl[T, H] =
+): FlexImpl[T, H] {.flexLayoutDefaults.} =
   ## Replaces `deleteCount` elements starting at `start` with `replacement`.
   ## The result keeps the receiver's type and shares its untouched subtrees.
   ## `start == len` appends; the deleted range must fit within the vector.
@@ -1211,10 +1307,12 @@ proc splice*[T; H, G: auto = FlexNoHead](
       result.add(right)
 
 proc toFlexVec*[T](xs: openArray[T]): FlexVec[T] =
+  result = FlexVec[T]()
   resetOnError(result):
     result.add(xs)
 
 proc toFlexDeque*[T](xs: openArray[T]): FlexDeque[T] =
+  result = FlexDeque[T]()
   resetOnError(result):
     result.add(xs)
 
@@ -1224,10 +1322,7 @@ proc toFlexDeque*[T](v: FlexVec[T]): FlexDeque[T] =
     retain(v.root)
   if v.tail != nil:
     retain(v.tail)
-  result.size = v.size
-  result.shift = v.shift
-  result.root = v.root
-  result.tail = v.tail
+  result = FlexDeque[T](size: v.size, shift: v.shift, root: v.root, tail: v.tail)
 
 proc toFlexVec*[T](v: FlexDeque[T]): FlexVec[T] =
   ## The same elements as a `FlexVec`, in O(log n): the head leaf is pushed
@@ -1235,10 +1330,7 @@ proc toFlexVec*[T](v: FlexDeque[T]): FlexVec[T] =
   var d = v
   if d.head != nil:
     absorbHead(d)
-  result.size = d.size
-  result.shift = d.shift
-  result.root = d.root
-  result.tail = d.tail
+  result = FlexVec[T](size: d.size, shift: d.shift, root: d.root, tail: d.tail)
   d.root = nil
   d.tail = nil
 
@@ -1249,7 +1341,7 @@ type LeafCursor[T, H] = object
   when H is FlexWithHead:
     root: FlexPtr[T] ## tree still to walk after the head
 
-proc descendLeft[T, H](
+func descendLeft[T, H](
     c: var LeafCursor[T, H], subtree: FlexPtr[T]
 ): FlexPtr[T] {.inline.} =
   var node = subtree
@@ -1259,21 +1351,21 @@ proc descendLeft[T, H](
     node = node.childArr[0]
   node
 
-proc firstLeaf[T, H](
+func firstLeaf[T, H](
     c: var LeafCursor[T, H], v: FlexImpl[T, H]
 ): FlexPtr[T] {.inline.} =
   # The caller owns the vector throughout the walk.
   when hasHead(H):
-    if not v.head.isNil:
+    if v.head != nil:
       c.tail = v.tail
       c.root = v.root
       return v.head
-  if v.root.isNil:
+  if v.root == nil:
     return v.tail
   c.tail = v.tail
   c.descendLeft(v.root)
 
-proc nextLeaf[T, H](c: var LeafCursor[T, H]): FlexPtr[T] {.inline.} =
+func nextLeaf[T, H](c: var LeafCursor[T, H]): FlexPtr[T] {.inline.} =
   while c.depth > 0:
     let top = c.depth - 1
     let (parent, next) = c.stack[top]
@@ -1282,18 +1374,20 @@ proc nextLeaf[T, H](c: var LeafCursor[T, H]): FlexPtr[T] {.inline.} =
       return c.descendLeft(parent.childArr[next])
     dec c.depth
   when hasHead(H):
-    if not c.root.isNil:
+    if c.root != nil:
       let root = c.root
       c.root = nil
       return c.descendLeft(root)
   result = c.tail
   c.tail = nil
 
-iterator entriesBetween[T](v: FlexVec[T], first, past: int): lent T =
+iterator entriesBetween*[T](
+    v: FlexVec[T], first, past: int
+): lent T {.hideFlexHelper, canHaveSideEffects.} =
   ## Seek once, then walk consecutive leaves without copying boundary elements.
   if first < past:
     let keep = `=dup`(v)
-    var c: LeafCursor[T, FlexNoHead]
+    var c = LeafCursor[T, FlexNoHead]()
     var leaf = keep.tail
     var offset = first - keep.tailStart
     if offset < 0:
@@ -1318,30 +1412,34 @@ iterator entriesBetween[T](v: FlexVec[T], first, past: int): lent T =
         leaf = c.nextLeaf()
         offset = 0
 
-iterator chunks*[T; H: auto = FlexNoHead](
+iterator chunks*[T; H](
     v: FlexImpl[T, H]
-): (ptr UncheckedArray[T], int) =
+): (ptr UncheckedArray[T], int) {.flexLayoutDefaults, canHaveSideEffects.} =
   ## Low-level: the elements in order, as contiguous runs of up to 128 for
   ## trivially copyable one-byte elements and up to 32 otherwise. Each run
   ## is one leaf, given as a read-only pointer and a length. Retain the
   ## iterated version if a pointer is used after iteration.
   let keep = `=dup`(v)
-  var c: LeafCursor[T, H]
+  var c = LeafCursor[T, H]()
   var leaf = c.firstLeaf(keep)
   while leaf != nil:
     yield (leaf.elemArr, leaf.count)
     leaf = c.nextLeaf()
 
-iterator items*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): lent T =
+iterator items*[T; H](
+    v: FlexImpl[T, H]
+): lent T {.flexLayoutDefaults, canHaveSideEffects.} =
   let keep = `=dup`(v) # iterate a snapshot even if `v` is reassigned
-  var c: LeafCursor[T, H]
+  var c = LeafCursor[T, H]()
   var leaf = c.firstLeaf(keep)
   while leaf != nil:
     for k in 0 ..< leaf.count:
       yield leaf.elemArr[k]
     leaf = c.nextLeaf()
 
-iterator pairs*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): (int, T) =
+iterator pairs*[T; H](
+    v: FlexImpl[T, H]
+): (int, T) {.flexLayoutDefaults, canHaveSideEffects.} =
   var i = 0
   for x in v:
     yield (i, x)
@@ -1350,17 +1448,19 @@ iterator pairs*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): (int, T) =
 proc toFlexVec*[T](v: TrieVec[T]): FlexVec[T] =
   ## Copies the elements of a `TrieVec` in O(n). The two types use
   ## different node layouts, so no structure is shared.
+  result = FlexVec[T]()
   resetOnError(result):
     for x in v:
       appendCopy(result, x)
 
 proc toFlexDeque*[T](v: TrieVec[T]): FlexDeque[T] =
   ## Copies the elements of a `TrieVec` in O(n).
+  result = FlexDeque[T]()
   resetOnError(result):
     for x in v:
       appendCopy(result, x)
 
-func sameSnapshot*[T](a: FlexImpl[T, auto], b: FlexImpl[T, auto]): bool {.inline.} =
+func sameSnapshotImpl[T, H, G](a: FlexImpl[T, H], b: FlexImpl[T, G]): bool {.inline.} =
   ## Checks in O(1) whether both values share all their nodes in the same
   ## positions. Two empty values also match. Accepts mixed `FlexVec` and
   ## `FlexDeque` operands of the same element type.
@@ -1369,38 +1469,41 @@ func sameSnapshot*[T](a: FlexImpl[T, auto], b: FlexImpl[T, auto]): bool {.inline
     system.`==`(a.tail, b.tail)
   ):
     return false
-  when a is FlexDeque[T] and b is FlexDeque[T]:
+  when hasHead(H) and hasHead(G):
     result = system.`==`(a.head, b.head)
-  elif a is FlexDeque[T]:
-    result = a.head.isNil
-  elif b is FlexDeque[T]:
-    result = b.head.isNil
+  elif hasHead(H):
+    result = a.head == nil
+  elif hasHead(G):
+    result = b.head == nil
   else:
     result = true
+
+when defined(nimony):
+  func sameSnapshot*[T, H, G](a: FlexImpl[T, H], b: FlexImpl[T, G]): bool {.inline.} =
+    sameSnapshotImpl(a, b)
+else:
+  func sameSnapshot*[T](a: FlexImpl[T, auto], b: FlexImpl[T, auto]): bool {.inline.} =
+    sameSnapshotImpl(a, b)
 
 template elementsEqual(a, b: untyped): bool =
   mixin `==`
   a == b
 
-macro sameEqualityCall(actual, builtin: typed): untyped =
-  # A user template can expand to a call to system.== with different operands.
-  newLit(
-    actual.kind in nnkCallKinds and actual.len == 3 and actual[0] == builtin[0] and
-      actual[1] == builtin[1] and actual[2] == builtin[2]
-  )
+when not defined(nimony):
+  macro sameEqualityCall(actual, builtin: typed): untyped =
+    # A user template can expand to a call to system.== with different operands.
+    newLit(
+      actual.kind in nnkCallKinds and actual.len == 3 and actual[0] == builtin[0] and
+        actual[1] == builtin[1] and actual[2] == builtin[2]
+    )
 
-template usesSystemEquality(a, b: untyped): bool =
-  mixin `==`
-  sameEqualityCall(a == b, system.`==`(a, b))
+  template usesSystemEquality(a, b: untyped): bool =
+    mixin `==`
+    sameEqualityCall(a == b, system.`==`(a, b))
 
-proc `==`*[T; H, G: auto = FlexNoHead](a: FlexImpl[T, H], b: FlexImpl[T, G]): bool =
-  ## Compares elements in order. A `FlexVec` and a `FlexDeque` may be compared.
-  ## Elements such as NaN compare unequal even when they share a leaf.
-  if not system.`==`(a.size, b.size):
-    return false
   # These built-in comparisons are reflexive and do not call element code.
   # Aggregate equality can recurse into floats or a user-defined comparator.
-  const canSkipShared =
+  template canSkipFlexEquality(T: untyped): bool =
     when T is (Ordinal | enum | set | string | cstring | pointer | ptr | ref) and
         T isnot distinct:
       block:
@@ -1408,12 +1511,23 @@ proc `==`*[T; H, G: auto = FlexNoHead](a: FlexImpl[T, H], b: FlexImpl[T, G]): bo
         usesSystemEquality(left, right)
     else:
       false
+
+else:
+  template canSkipFlexEquality(T: untyped): bool =
+    false
+
+proc `==`*[T; H; G](a: FlexImpl[T, H], b: FlexImpl[T, G]): bool {.flexLayoutDefaults.} =
+  ## Compares elements in order. A `FlexVec` and a `FlexDeque` may be compared.
+  ## Elements such as NaN compare unequal even when they share a leaf.
+  if not system.`==`(a.size, b.size):
+    return false
+  const canSkipShared = canSkipFlexEquality(T)
   when canSkipShared:
     if sameSnapshot(a, b):
       return true
   # Walk both trees leaf by leaf; their leaf boundaries may differ.
-  var left: LeafCursor[T, H]
-  var right: LeafCursor[T, G]
+  var left = LeafCursor[T, H]()
+  var right = LeafCursor[T, G]()
   when canSkipShared:
     var x = left.firstLeaf(a)
     var y = right.firstLeaf(b)
@@ -1423,8 +1537,8 @@ proc `==`*[T; H, G: auto = FlexNoHead](a: FlexImpl[T, H], b: FlexImpl[T, G]): bo
     let keepB = `=dup`(b)
     var x = left.firstLeaf(keepA)
     var y = right.firstLeaf(keepB)
-  var i, j: int
-  while not x.isNil:
+  var i, j = 0
+  while x != nil:
     let n = min(x.count - i, y.count - j)
     let xs = cast[ptr UncheckedArray[T]](addr x.elemArr[i])
     let ys = cast[ptr UncheckedArray[T]](addr y.elemArr[j])
@@ -1446,20 +1560,21 @@ proc `==`*[T; H, G: auto = FlexNoHead](a: FlexImpl[T, H], b: FlexImpl[T, G]): bo
       j = 0
   true
 
-proc hash*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): Hash =
+proc hash*[T; H](v: FlexImpl[T, H]): Hash {.flexLayoutDefaults.} =
+  mixin hash
   var h: Hash = 0
   for x in v:
     h = h !& hash(x)
   !$h
 
-proc `$`*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): string =
+proc `$`*[T; H](v: FlexImpl[T, H]): string {.flexLayoutDefaults.} =
   result = "["
   var first = true
   for x in v:
     if not first:
       result.add ", "
     first = false
-    result.addQuoted x
+    addStoredQuoted(result, x)
   result.add "]"
 
 when defined(thetosDebug):
@@ -1470,52 +1585,54 @@ when defined(thetosDebug):
     relaxed*: int ## inner nodes indexed through a size table
 
   proc checkNode[T](n: FlexPtr[T], s: int, stats: var FlexStats): int =
-    doAssert n != nil, "nil node"
-    doAssert refCount(n) >= 1, "dead node"
+    flexAssert n != nil, "nil node"
+    flexAssert refCount(n) >= 1, "dead node"
     let width =
       if s == 0:
         leafWidth(T)
       else:
         flexWidth
-    doAssert n.count in 1 .. width, "bad slot count " & $n.count
+    flexAssert n.count in 1 .. width, "bad slot count " & $n.count
     inc stats.nodes
     if s == 0:
-      doAssert n.leaf, "inner node at leaf level"
+      flexAssert n.leaf, "inner node at leaf level"
       inc stats.leaves
       return n.count
-    doAssert not n.leaf, "leaf above leaf level"
+    result = 0
+    flexAssert not n.leaf, "leaf above leaf level"
     if n.relaxed:
       inc stats.relaxed
     for k in 0 ..< n.count:
       let size = checkNode(n.childArr[k], s - flexBits, stats)
-      doAssert size <= 1 shl childShift(T, s), "child larger than its level allows"
+      flexAssert size <= 1 shl childShift(T, s), "child larger than its level allows"
       if n.relaxed:
-        doAssert n.sizeArr[k] == result + size, "stale size table"
+        flexAssert n.sizeArr[k] == result + size, "stale size table"
       elif k < n.count - 1:
-        doAssert size == 1 shl childShift(T, s), "regular node with a non-full child"
+        flexAssert size == 1 shl childShift(T, s), "regular node with a non-full child"
       result += size
 
-  proc checkInvariants*[T; H: auto = FlexNoHead](v: FlexImpl[T, H]): FlexStats =
+  proc checkInvariants*[T; H](v: FlexImpl[T, H]): FlexStats {.flexLayoutDefaults.} =
     ## Verifies the tree structure and returns its shape. Raises
     ## `AssertionDefect` on a violation. Only with `-d:thetosDebug`.
+    result = FlexStats()
     if v.size == 0:
-      doAssert v.root == nil and v.tail == nil, "empty vector holds nodes"
+      flexAssert v.root == nil and v.tail == nil, "empty vector holds nodes"
       when hasHead(H):
-        doAssert v.head == nil, "empty vector holds a head"
+        flexAssert v.head == nil, "empty vector holds a head"
       return
-    doAssert v.tail != nil and v.tail.leaf, "missing tail"
-    doAssert v.tail.count in 1 .. leafWidth(T), "bad tail count"
+    flexAssert v.tail != nil and v.tail.leaf, "missing tail"
+    flexAssert v.tail.count in 1 .. leafWidth(T), "bad tail count"
     var off = v.size - v.tail.count
     when hasHead(H):
       if v.head != nil:
-        doAssert v.head.leaf, "head is not a leaf"
-        doAssert v.head.count in 1 .. leafWidth(T), "bad head count"
+        flexAssert v.head.leaf, "head is not a leaf"
+        flexAssert v.head.count in 1 .. leafWidth(T), "bad head count"
         off -= v.head.count
     if v.root == nil:
-      doAssert off == 0 and v.shift == 0, "tree size without a tree"
+      flexAssert off == 0 and v.shift == 0, "tree size without a tree"
       return
-    doAssert v.shift mod flexBits == 0, "bad shift"
+    flexAssert v.shift mod flexBits == 0, "bad shift"
     if v.shift > 0:
-      doAssert v.root.count >= 2, "root with a single child"
-    doAssert checkNode(v.root, v.shift, result) == off, "tree size mismatch"
+      flexAssert v.root.count >= 2, "root with a single child"
+    flexAssert checkNode(v.root, v.shift, result) == off, "tree size mismatch"
     result.depth = v.shift div flexBits + 1

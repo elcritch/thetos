@@ -34,11 +34,17 @@ runnableExamples:
     d = d.pushFront(i) # amortized O(1)
   assert d.len == 8 and d[0] == -2 and d.drop(3) == b
 
-import std/[hashes, macros, options, typetraits]
-import ./private/core
-import ./trievec
-from ./box import Box, isEmpty, `[]`
+when defined(nimony):
+  import ./private/nimonyflexvec
+  export nimonyflexvec except
+    MultiKey, MultiEntry, entriesBetween, nextKeyStart, writableValue, multiBoxValue
+else:
+  import std/[hashes, macros, options, typetraits]
+  import ./private/core
+  include ./private/compat2
+  import ./trievec
+  from ./box import Box, isEmpty, `[]`
 
-type RcCount = DefaultRc
+  type RcCount = DefaultRc
 
-include ./private/flexvecimpl
+  include ./private/flexvecimpl

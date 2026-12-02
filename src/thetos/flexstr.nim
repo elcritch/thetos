@@ -19,8 +19,13 @@ runnableExamples:
   assert $doc == "hello wörld" # the old version is unchanged
   assert doc.len == 12 and doc.runeLen == 11
 
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+
 import std/[hashes, unicode]
 import ./private/core
-import ./[flexvec, immstr]
+include ./private/compat2
+import ./flexvec
+from ./immstr import ImmStr, toImmStr, toCString, len
 
 include ./private/flexstrimpl

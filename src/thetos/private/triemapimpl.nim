@@ -28,8 +28,7 @@ proc `=wasMoved`*[K, V](m: var TrieMap[K, V]) =
 proc `=dup`*[K, V](m: TrieMap[K, V]): TrieMap[K, V] =
   if m.root != nil:
     retain(m.root)
-  result.root = m.root
-  result.size = m.size
+  result = TrieMap[K, V](root: m.root, size: m.size)
 
 proc `=copy`*[K, V](dst: var TrieMap[K, V], src: TrieMap[K, V]) =
   if src.root != nil:
@@ -40,7 +39,7 @@ proc `=copy`*[K, V](dst: var TrieMap[K, V], src: TrieMap[K, V]) =
 
 proc initTrieMap*[K, V](): TrieMap[K, V] =
   ## Returns an empty map. `default(TrieMap[K, V])` is also empty.
-  discard
+  TrieMap[K, V]()
 
 proc len*[K, V](m: TrieMap[K, V]): int {.inline.} =
   m.size
@@ -61,41 +60,54 @@ proc contains*[V](m: TrieMap[ImmStr, V], key: string): bool =
 proc hasKey*[V](m: TrieMap[ImmStr, V], key: string): bool =
   m.contains(key)
 
-proc readValue[K, V, Q](m: TrieMap[K, V], key: Q): lent V {.inline.} =
+proc requireEntry[K, V, Q](
+    m: TrieMap[K, V], key: Q
+): ptr MapEntry[K, V] {.inline, canRaise.} =
   let e = m.findEntry(key)
   if e == nil:
     raiseKeyError(key)
-  e.value
+  e
 
-proc `[]`*[K, V](m: TrieMap[K, V], key: K): lent V {.inline.} =
+proc `[]`*[K, V](m: TrieMap[K, V], key: K): lent V {.inline, canRaise.} =
   ## Returns the value for `key`. Raises `KeyError` if it is missing.
-  m.readValue(key)
+  m.requireEntry(key).value
 
-proc `[]`*[V](m: TrieMap[ImmStr, V], key: string): lent V {.inline.} =
-  m.readValue(key)
+proc `[]`*[V](m: TrieMap[ImmStr, V], key: string): lent V {.inline, canRaise.} =
+  m.requireEntry(key).value
 
-proc findWritableValue[K, V, Q](m: var TrieMap[K, V], key: Q): ptr V =
+proc findWritableValueImpl[K, V, Q](m: var TrieMap[K, V], key: Q): ptr V =
   # The caller must finish writing before it copies or modifies the map again.
   let entry = champFindOwned(m.root, key, keyHash(key))
-  if entry != nil:
-    result = addr entry.value
+  if entry == nil:
+    return nil
+  addr entry.value
+
+when not declared(privateTrieMapModule):
+  template findWritableValue(m: untyped, key: untyped): untyped =
+    findWritableValueImpl(m, key)
 
 proc valueOrDefault[K, V, Q](m: TrieMap[K, V], key: Q, def: V): V {.inline.} =
   let e = m.findEntry(key)
   if e == nil: def else: e.value
 
-proc getOrDefault*[K, V](m: TrieMap[K, V], key: K, def: V = default(V)): V =
+proc getOrDefault*[K, V](m: TrieMap[K, V], key: K, def: V): V =
   m.valueOrDefault(key, def)
 
-proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: string, def: V = default(V)): V =
+proc getOrDefault*[K, V](m: TrieMap[K, V], key: K): V =
+  getOrDefault(m, key, default(V))
+
+proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: string, def: V): V =
   m.valueOrDefault(key, def)
+
+proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: string): V =
+  getOrDefault(m, key, default(V))
 
 proc valueOption[K, V, Q](m: TrieMap[K, V], key: Q): Option[V] {.inline.} =
   let e = m.findEntry(key)
   if e == nil:
-    none(V)
+    none[V]()
   else:
-    option(ownedCopy(e.value))
+    storedOption(ownedCopy(e.value))
 
 proc get*[K, V](m: TrieMap[K, V], key: K): Option[V] =
   m.valueOption(key)
@@ -129,18 +141,38 @@ proc erase*[K, V](m: sink TrieMap[K, V], key: K): TrieMap[K, V] =
 proc merge*[K, V](a, b: TrieMap[K, V]): TrieMap[K, V] =
   ## Returns the union of both maps. Where keys match, uses the entry from
   ## `b`. Shares whole branches that occur on just one side or in both inputs.
-  result.root =
-    mergeChamp(a.root, b.root, a.size, b.size, false, KeepRight(), result.size)
+  result = TrieMap[K, V]()
+  result.root = mergeWithoutErrors(
+    a.root, b.root, a.size, b.size, ChampUnion, KeepRight(), result.size
+  )
 
-proc mergeWith*[K, V, F](a, b: TrieMap[K, V], combine: F): TrieMap[K, V] =
-  ## Returns the union of both maps. Each shared key keeps its representative
-  ## from `b` and receives `combine(leftValue, rightValue)` exactly once,
-  ## even when the two maps share that node. Callback order is unspecified.
-  result.root = mergeChamp(a.root, b.root, a.size, b.size, false, combine, result.size)
+when defined(nimony):
+  proc mergeWith*[K, V](
+      a, b: TrieMap[K, V], combine: proc(left, right: V): V {.closure.}
+  ): TrieMap[K, V] =
+    ## Combines values at common keys and keeps the key representative from `b`.
+    result = TrieMap[K, V]()
+    result.root = mergeWithoutErrors(
+      a.root, b.root, a.size, b.size, ChampUnion, combine, result.size
+    )
 
-proc update*[K, V, F](m: sink TrieMap[K, V], key: K, f: F): TrieMap[K, V] =
-  ## Returns a map where `key` maps to `f(old)`; `old` is `default(V)` when
-  ## the key is missing.
+  proc mergeWith*[K, V](
+      a, b: TrieMap[K, V], combine: proc(left, right: V): V {.closure, raises.}
+  ): TrieMap[K, V] {.raises.} =
+    result = TrieMap[K, V]()
+    result.root =
+      mergeChamp(a.root, b.root, a.size, b.size, ChampUnion, combine, result.size)
+
+else:
+  proc mergeWith*[K, V, F](a, b: TrieMap[K, V], combine: F): TrieMap[K, V] =
+    ## Returns the union of both maps. Each shared key keeps its representative
+    ## from `b` and receives `combine(leftValue, rightValue)` exactly once,
+    ## even when the two maps share that node. Callback order is unspecified.
+    result = TrieMap[K, V]()
+    result.root =
+      mergeChamp(a.root, b.root, a.size, b.size, ChampUnion, combine, result.size)
+
+template updateTrieMapValue(m, key, f: untyped, V: typedesc) =
   result = m
   let e = result.findEntry(key)
   let next =
@@ -149,6 +181,26 @@ proc update*[K, V, F](m: sink TrieMap[K, V], key: K, f: F): TrieMap[K, V] =
     else:
       f(e.value)
   result[key] = next
+
+when defined(nimony):
+  # An explicit proc type gives Nimony a type for inline callbacks.
+  proc update*[K, V](
+      m: sink TrieMap[K, V], key: K, f: proc(x: V): V {.closure.}
+  ): TrieMap[K, V] =
+    updateTrieMapValue(m, key, f, V)
+
+  proc update*[K, V](
+      m: sink TrieMap[K, V], key: K, f: proc(x: V): V {.closure, raises.}
+  ): TrieMap[K, V] {.raises.} =
+    updateTrieMapValue(m, key, f, V)
+
+else:
+  proc update*[K, V, F](
+      m: sink TrieMap[K, V], key: K, f: F
+  ): TrieMap[K, V] {.canRaise.} =
+    ## Returns a map where `key` maps to `f(old)`; `old` is `default(V)` when
+    ## the key is missing.
+    updateTrieMapValue(m, key, f, V)
 
 template updateIt*[K, V](m: TrieMap[K, V], key: K, op: untyped): TrieMap[K, V] =
   ## Like `update`, with the new value given as an expression of `it`, the
@@ -166,20 +218,21 @@ template updateIt*[K, V](m: TrieMap[K, V], key: K, op: untyped): TrieMap[K, V] =
     updated
 
 proc toTrieMap*[K, V](pairs: openArray[(K, V)]): TrieMap[K, V] =
+  result = TrieMap[K, V]()
   for (k, v) in pairs:
     result[k] = v
 
-iterator pairs*[K, V](m: TrieMap[K, V]): (K, V) =
+iterator pairs*[K, V](m: TrieMap[K, V]): (K, V) {.canHaveSideEffects.} =
   let keep = `=dup`(m) # iterate a snapshot even if `m` is reassigned
   for e in champEntries(keep.root):
     yield (e.key, e.value)
 
-iterator keys*[K, V](m: TrieMap[K, V]): lent K =
+iterator keys*[K, V](m: TrieMap[K, V]): lent K {.canHaveSideEffects.} =
   let keep = `=dup`(m)
   for e in champEntries(keep.root):
     yield e.key
 
-iterator values*[K, V](m: TrieMap[K, V]): lent V =
+iterator values*[K, V](m: TrieMap[K, V]): lent V {.canHaveSideEffects.} =
   let keep = `=dup`(m)
   for e in champEntries(keep.root):
     yield e.value
@@ -187,6 +240,7 @@ iterator values*[K, V](m: TrieMap[K, V]): lent V =
 proc mapChange[K, V](
     kind: DiffKind, key: K, old, new: ptr MapEntry[K, V]
 ): MapDiff[K, V] =
+  result = MapDiff[K, V]()
   resetOnError(result):
     result.kind = kind
     result.key = key
@@ -195,7 +249,7 @@ proc mapChange[K, V](
     if new != nil:
       result.newValue = new.value
 
-iterator diff*[K, V](a, b: TrieMap[K, V]): MapDiff[K, V] =
+iterator diff*[K, V](a, b: TrieMap[K, V]): MapDiff[K, V] {.canHaveSideEffects.} =
   ## Yields every key that differs between `a` and `b`: added in `b`,
   ## removed from `a`, or present in both with values that are not `==`.
   ## Parts of the two maps that are still shared (for example when `b` was
@@ -249,9 +303,9 @@ proc `$`*[K, V](m: TrieMap[K, V]): string =
     if not first:
       result.add ", "
     first = false
-    result.addQuoted e.key
+    result.addStoredQuoted e.key
     result.add ": "
-    result.addQuoted e.value
+    result.addStoredQuoted e.value
   result.add "}"
 
 proc depth*[K, V](m: TrieMap[K, V]): int =

@@ -18,19 +18,26 @@
 ##
 ## A program built with `--threads:off` cannot share values between threads
 ## at all, so there the `thetos` containers use plain counts too.
+##
+## .. code-block:: nim
+##
+##   import thetos
+##   import thetos/local
+##
+##   var scratch = local.toTrieVec([1, 2, 3]) # thread-local, plain counts
+##   scratch.add 4
+##   let shared = thetos.toTrieVec([1, 2, 3]) # atomic counts
+##   assert scratch.len == 4 and shared.len == 3
+##   assert scratch[0] == shared[0]
 
-runnableExamples:
-  import thetos
-  import thetos/local
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+else:
+  import std/macros
 
-  var scratch = local.toTrieVec([1, 2, 3]) # thread-local, plain counts
-  scratch.add 4
-  let shared = thetos.toTrieVec([1, 2, 3]) # atomic counts
-  assert scratch.len == 4 and shared.len == 3
-  assert scratch[0] == shared[0]
-
-import std/[atomics, bitops, hashes, macros, options, typetraits, unicode]
-import ./private/core
+import std/[bitops, hashes, options, typetraits, unicode]
+import ./private/[atomicops, core]
+include ./private/compat2
 export DiffKind
 
 type RcCount = int
@@ -44,6 +51,11 @@ include ./private/priorityqueueimpl
 include ./private/trievecimpl
 include ./private/orderedmapimpl
 include ./private/boximpl
+
+when defined(nimony):
+  proc nonEmptyBoxValue[T](b: Box[T]): lent T {.inline.} =
+    boxValueImpl(b)
+
 include ./private/sortedtreeimpl
 include ./private/sortedmapimpl
 include ./private/sortedsetimpl

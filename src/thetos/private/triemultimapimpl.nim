@@ -13,7 +13,7 @@ type
 
 proc initTrieMultiMap*[K, V](): TrieMultiMap[K, V] =
   ## Returns an empty multimap. The default value is also empty.
-  discard
+  TrieMultiMap[K, V]()
 
 proc len*[K, V](m: TrieMultiMap[K, V]): int {.inline.} =
   ## Total number of key/value associations, including repetitions.
@@ -22,7 +22,7 @@ proc len*[K, V](m: TrieMultiMap[K, V]): int {.inline.} =
   elif m.tree.isEmpty:
     0
   else:
-    m.tree[].entries.len
+    multiBoxValue(m.tree).entries.len
 
 proc keyCount*[K, V](m: TrieMultiMap[K, V]): int {.inline.} =
   ## Number of distinct keys.
@@ -31,15 +31,16 @@ proc keyCount*[K, V](m: TrieMultiMap[K, V]): int {.inline.} =
   elif m.tree.isEmpty:
     0
   else:
-    m.tree[].distinctKeys
+    multiBoxValue(m.tree).distinctKeys
 
 proc treeRun[K, V](entries: FlexVec[MultiEntry[K, V]], key: K, code: uint64): MultiRun =
   # Equal hashes can belong to distinct keys. Skip a whole run at a time,
   # including runs that span many leaves. A miss gives the insertion position.
   var first = entries.nextKeyStart(0, code)
-  while first < entries.len and entries[first].head[].code == code:
+  while first < entries.len and
+      multiBoxValue(entries[cast[Natural](first)].head).code == code:
     let past = entries.nextKeyStart(first + 1, code)
-    if entries[first].head[].key == key:
+    if multiBoxValue(entries[cast[Natural](first)].head).key == key:
       return (first, past, 0)
     first = past
   (first, first, 0)
@@ -48,7 +49,7 @@ proc readRun[K, V](m: TrieMultiMap[K, V], key: K): MultiRun {.inline.} =
   if m.small.node != nil:
     m.small.node.readLeafRun(key)
   elif not m.tree.isEmpty:
-    m.tree[].entries.treeRun(key, keyHash(key))
+    multiBoxValue(m.tree).entries.treeRun(key, keyHash(key))
   else:
     (0, 0, 0)
 
@@ -63,7 +64,9 @@ proc contains*[K, V](m: TrieMultiMap[K, V], key: K): bool {.inline.} =
 proc hasKey*[K, V](m: TrieMultiMap[K, V], key: K): bool {.inline.} =
   key in m
 
-iterator runValues[K, V](m: TrieMultiMap[K, V], run: MultiRun): lent V =
+iterator runValues[K, V](
+    m: TrieMultiMap[K, V], run: MultiRun
+): lent V {.canHaveSideEffects.} =
   if run.first < run.past:
     if m.small.node != nil:
       let keep = `=dup`(m.small)
@@ -71,16 +74,16 @@ iterator runValues[K, V](m: TrieMultiMap[K, V], run: MultiRun): lent V =
       for i in run.first ..< run.past:
         yield values[i]
     else:
-      for e in m.tree[].entries.entriesBetween(run.first, run.past):
+      for e in multiBoxValue(m.tree).entries.entriesBetween(run.first, run.past):
         yield e.value
 
-iterator values*[K, V](m: TrieMultiMap[K, V], key: K): lent V =
+iterator values*[K, V](m: TrieMultiMap[K, V], key: K): lent V {.canHaveSideEffects.} =
   ## Yields values for `key` in insertion order. A missing key yields nothing.
   let run = m.readRun(key)
   for v in m.runValues(run):
     yield v
 
-proc `[]`*[K, V](m: TrieMultiMap[K, V], key: K): seq[V] =
+proc `[]`*[K, V](m: TrieMultiMap[K, V], key: K): seq[V] {.canRaise.} =
   ## Copies the values for `key` into a sequence. Raises `KeyError` on a miss.
   let run = m.readRun(key)
   if run.first == run.past:
@@ -94,14 +97,14 @@ proc promoteLeaf[K, V](
     m: var TrieMultiMap[K, V], pos, keyCount: int, entry: var MultiEntry[K, V]
 ) =
   # Stage the tree so a raising value copy leaves the packed leaf intact.
-  var tree: FlexVec[MultiEntry[K, V]]
+  var tree = initFlexVec[MultiEntry[K, V]]()
   resetOnError(tree):
     let n = m.small.node
     var rank = 0
     for i in 0 ..< int(n.count):
       if i == pos:
         tree.add(move(entry))
-      var e: MultiEntry[K, V]
+      var e = MultiEntry[K, V]()
       resetOnError(e):
         e.value = n.valueArray[i]
         if (n.starts and (1'u32 shl i)) != 0:
@@ -120,11 +123,11 @@ proc add*[K, V](m: var TrieMultiMap[K, V], key: K, value: sink V) =
     reset(entry)
   let code = keyHash(key)
   let n = m.small.node
-  var run: MultiRun
+  var run: MultiRun = (0, 0, 0)
   if n != nil:
     run = n.hashedLeafRun(key, code)
   elif not m.tree.isEmpty:
-    run = m.tree[].entries.treeRun(key, code)
+    run = multiBoxValue(m.tree).entries.treeRun(key, code)
   let newKey = run.first == run.past
   if newKey:
     var header = MultiKey[K](code: code)
@@ -141,7 +144,7 @@ proc add*[K, V](m: var TrieMultiMap[K, V], key: K, value: sink V) =
     if run.past == t.entries.len:
       t.entries.add(move(entry))
     else:
-      t.entries = insert(`=dup`(t.entries), run.past, move(entry))
+      t.entries = insert(`=dup`(t.entries), cast[Natural](run.past), move(entry))
     if newKey:
       inc t.distinctKeys
 
@@ -155,6 +158,7 @@ proc insert*[K, V](
 
 proc toTrieMultiMap*[K, V](pairs: openArray[(K, V)]): TrieMultiMap[K, V] =
   ## Builds a multimap from pairs, retaining repeated keys and values.
+  result = TrieMultiMap[K, V]()
   resetOnError(result):
     for pair in pairs:
       result.add(pair[0], ownedCopy(pair[1]))
@@ -176,35 +180,38 @@ proc deleteRange[K, V](m: var TrieMultiMap[K, V], run: MultiRun, first, past: in
   elif remaining == 0:
     reset(m.tree)
   elif remaining <= multiLeafWidth div 2:
+    let entries {.cursor.} = multiBoxValue(m.tree).entries
     # A lower return threshold avoids converting back and forth at 32/33.
     var fresh = newMultiLeaf[K, V](remaining, m.keyCount - ord(dropKey))
     resetOnError(fresh):
-      for e in m.tree[].entries.entriesBetween(0, first):
+      for e in entries.entriesBetween(0, first):
         fresh.node.appendPacked(e.head, e.value)
       var after = past
       if promote:
         fresh.node.appendPacked(
-          m.tree[].entries[first].head, m.tree[].entries[past].value
+          entries[cast[Natural](first)].head, entries[cast[Natural](past)].value
         )
         inc after
-      for e in m.tree[].entries.entriesBetween(after, m.tree[].entries.len):
+      for e in entries.entriesBetween(after, entries.len):
         fresh.node.appendPacked(e.head, e.value)
       m.small = move(fresh)
       reset(m.tree)
   else:
-    var replacement: FlexVec[MultiEntry[K, V]]
+    let entries {.cursor.} = multiBoxValue(m.tree).entries
+    var replacement = initFlexVec[MultiEntry[K, V]]()
     resetOnError(replacement):
       # Removing the first value in a surviving run gives its header to
       # the next value as part of the same splice.
       if promote:
-        var entry = MultiEntry[K, V](head: m.tree[].entries[first].head)
+        var entry = MultiEntry[K, V](head: entries[cast[Natural](first)].head)
         resetOnError(entry):
-          entry.value = m.tree[].entries[past].value
+          entry.value = entries[cast[Natural](past)].value
           replacement.add(move(entry))
-      var entries =
-        m.tree[].entries.splice(first, past - first + ord(promote), replacement)
+      var updated = entries.splice(
+        cast[Natural](first), cast[Natural](past - first + ord(promote)), replacement
+      )
       let t = addr writableBox(m.tree)
-      t.entries = move(entries)
+      t.entries = move(updated)
       if dropKey:
         dec t.distinctKeys
 
@@ -237,43 +244,48 @@ proc erase*[K, V](m: sink TrieMultiMap[K, V], key: K, value: V): TrieMultiMap[K,
   resetOnError(result):
     result.del(key, value)
 
+when defined(nimony):
+  type MultiKeyPtr[K] = nil ptr MultiKey[K]
+else:
+  type MultiKeyPtr[K] = ptr MultiKey[K]
+
 iterator multiSlots[K, V](
     m: TrieMultiMap[K, V]
-): tuple[head: ptr MultiKey[K], value: ptr V] =
+): tuple[head: MultiKeyPtr[K], value: ptr V] {.canHaveSideEffects.} =
   # Both pointers borrow from the single snapshot held throughout this walk.
   if m.small.node != nil:
     let keep = `=dup`(m.small)
     let n = keep.node
     var rank = 0
     for i in 0 ..< int(n.count):
-      var head: ptr MultiKey[K]
+      var head: MultiKeyPtr[K] = nil
       if (n.starts and (1'u32 shl i)) != 0:
-        head = addr n.headArray[rank][]
+        head = addr multiBoxValue(n.headArray[rank])
         inc rank
       yield (head, addr n.valueArray[i])
   elif not m.tree.isEmpty:
-    for e in m.tree[].entries.items:
-      let head =
+    for e in multiBoxValue(m.tree).entries.items:
+      let head: MultiKeyPtr[K] =
         if e.head.isEmpty:
           nil
         else:
-          addr e.head[]
+          addr multiBoxValue(e.head)
       yield (head, addr e.value)
 
-iterator keys*[K, V](m: TrieMultiMap[K, V]): lent K =
+iterator keys*[K, V](m: TrieMultiMap[K, V]): lent K {.canHaveSideEffects.} =
   ## Yields each distinct key once, in unspecified order.
   for head, value in m.multiSlots:
     if head != nil:
       yield head.key
 
-iterator values*[K, V](m: TrieMultiMap[K, V]): lent V =
+iterator values*[K, V](m: TrieMultiMap[K, V]): lent V {.canHaveSideEffects.} =
   ## Yields all values, grouped by key.
   for head, value in m.multiSlots:
     yield value[]
 
-iterator pairs*[K, V](m: TrieMultiMap[K, V]): (K, V) =
+iterator pairs*[K, V](m: TrieMultiMap[K, V]): (K, V) {.canHaveSideEffects.} =
   ## Yields each association, including duplicates.
-  var current: ptr MultiKey[K]
+  var current: MultiKeyPtr[K] = nil
   for head, value in m.multiSlots:
     if head != nil:
       current = head
@@ -283,8 +295,8 @@ proc `==`*[K, V](a, b: TrieMultiMap[K, V]): bool =
   ## Equal maps have the same ordered values for every key.
   if a.len != b.len or a.keyCount != b.keyCount:
     return false
-  let right = `=dup`(b) # a user comparator can reassign either input
-  var next, past: int
+  let right = b # a user comparator can reassign either input
+  var next, past = 0
   for head, value in a.multiSlots:
     if head != nil:
       if next != past:
@@ -293,7 +305,7 @@ proc `==`*[K, V](a, b: TrieMultiMap[K, V]): bool =
         if right.small.node != nil:
           right.small.node.readLeafRun(head.key)
         else:
-          right.tree[].entries.treeRun(head.key, head.code)
+          multiBoxValue(right.tree).entries.treeRun(head.key, head.code)
       next = run.first
       past = run.past
     if next == past:
@@ -301,7 +313,7 @@ proc `==`*[K, V](a, b: TrieMultiMap[K, V]): bool =
     if right.small.node != nil:
       if value[] != right.small.node.valueArray[next]:
         return false
-    elif value[] != right.tree[].entries[next].value:
+    elif value[] != multiBoxValue(right.tree).entries[cast[Natural](next)].value:
       return false
     inc next
   next == past
@@ -309,8 +321,8 @@ proc `==`*[K, V](a, b: TrieMultiMap[K, V]): bool =
 proc hash*[K, V](m: TrieMultiMap[K, V]): Hash =
   ## Combines ordered values within each key and distinct keys in any order.
   mixin hash
-  var total: uint
-  var run: Hash
+  var total = 0'u
+  var run = Hash(0)
   for head, value in m.multiSlots:
     if head != nil:
       total += cast[uint](!$run)

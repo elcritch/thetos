@@ -14,9 +14,13 @@ runnableExamples:
   let merged = snapshot.meld(toPriorityQueue([0, 3]))
   assert merged.len == 5 and merged.peek == 0 and snapshot.peek == 1
 
+when defined(nimony):
+  {.feature: "untyped", feature: "lenientnils".}
+
 import std/[hashes, options]
 import ./private/core
 
 type RcCount = DefaultRc
 
+include ./private/compat2
 include ./private/priorityqueueimpl
