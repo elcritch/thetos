@@ -87,6 +87,29 @@ jobs:
             nimony c -r --path:src -d:thetosTrackAllocs -d:thetosDebug "$test"
           done
 
+      - name: Check that Atom rejects unsafe payloads
+        shell: bash
+        run: |
+          expect_rejection() {
+            local expected="$1"
+            shift
+            local output
+            if output=$(nimony check --path:src "$@" tests/nimony/tatomlocal.nim 2>&1); then
+              echo "Expected compilation to fail with: $expected" >&2
+              return 1
+            fi
+            printf '%s\n' "$output"
+            if [[ "$output" != *"$expected"* ]]; then
+              echo "Missing expected diagnostic: $expected" >&2
+              return 1
+            fi
+          }
+
+          expect_rejection "holds thread-local containers from thetos/local" \
+            -d:thetosTestRejectLocalAtom
+          expect_rejection "holds Nim refs or closures, whose reference counts are not atomic" \
+            --mm:arc -d:thetosTestRejectRefAtom
+
   windows-snapshot:
     name: Windows snapshots (amd64, arc)
     runs-on: windows-2025
