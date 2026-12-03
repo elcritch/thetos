@@ -1,5 +1,5 @@
 import std/unittest
-import ../examples/clove/values
+import thetos/clove/values
 
 proc integer(n: int64): Value =
   Value(kind: ValueKind.Integer, integer: n)

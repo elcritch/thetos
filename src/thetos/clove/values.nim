@@ -3,49 +3,10 @@
 import std/[algorithm, hashes, strutils]
 import ../[triemap, trieset]
 import ./reader
+from ./bytecode import CloveFunction, Value, ValueKind
 
 export reader, triemap, trieset
-
-type
-  ValueKind* {.pure.} = enum
-    Nil
-    Bool
-    Integer
-    String
-    Symbol
-    Keyword
-    List
-    Vector
-    Map
-    Set
-    Builtin
-    Function
-
-  Value* = object
-    case kind*: ValueKind
-    of ValueKind.Nil:
-      discard
-    of ValueKind.Bool:
-      boolean*: bool
-    of ValueKind.Integer:
-      integer*: int64
-    of ValueKind.String, ValueKind.Symbol, ValueKind.Keyword, ValueKind.Builtin:
-      text*: ImmStr
-    of ValueKind.List, ValueKind.Vector:
-      elements*: TrieVec[Value] ## Elements in logical order.
-    of ValueKind.Map:
-      entries*: TrieMap[Value, Value]
-    of ValueKind.Set:
-      members*: TrieSet[Value]
-    of ValueKind.Function:
-      function*: CloveFunction
-
-  CloveFunction* = ref object
-    params*: TrieVec[ImmStr]
-    body*: TrieVec[Form]
-    locals*: TrieMap[ImmStr, Value] ## Lexical bindings captured at definition.
-    name*: ImmStr ## Optional name available inside the function.
-    sourceName*: string
+export CloveFunction, Value, ValueKind
 
 proc truthy*(value: Value): bool =
   ## Only nil and false are false in a conditional.

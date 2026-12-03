@@ -1,5 +1,5 @@
 import std/[strutils, unittest]
-import ../examples/clove/evaluator
+import thetos/clove/evaluator
 import thetos/private/runtime
 
 suite "Clove evaluator":
@@ -63,6 +63,47 @@ suite "Clove evaluator":
     check vm.eval("((fn sum [n] (if (= n 0) 0 (+ n (sum (- n 1))))) 4)").integer == 10
     discard vm.eval("(defn read-later [] later)")
     check vm.eval("(def later 11) (read-later)").integer == 11
+
+  test "nested closures capture through intermediate frames and keep their own values":
+    var vm: Interpreter
+    let result = vm.eval(
+      """
+      (defn make [x]
+        (let [make-inner (fn [y] (fn [] [x y]))
+              x :shadowed]
+          (make-inner 2)))
+      (let [a (make 7) b (make 9)] [(a) (b) (= a b)])
+      """
+    )
+    check $result == "[[7 2] [9 2] false]"
+
+  test "deep non-tail recursion keeps pending operands on the VM stack":
+    var vm: Interpreter
+    let result = vm.eval(
+      """
+      (defn sum [n] (if (= n 0) 0 (+ n (sum (- n 1)))))
+      (sum 12000)
+      """
+    )
+    check result.integer == 72006000
+
+  test "compiled functions resolve globals again on each call":
+    var vm: Interpreter
+    discard vm.eval("(def combine +) (defn apply-combine [x] (combine x 3))")
+    check vm.eval("(apply-combine 5)").integer == 8
+    check vm.eval("(def combine -) (apply-combine 5)").integer == 2
+    check vm.eval("(list)").kind == ValueKind.List
+
+  test "a builtin receives all arguments without consuming surrounding operands":
+    var vm: Interpreter
+    let result = vm.eval("[:before (+" & repeat(" 1", 65) & ") :after]")
+    check $result == "[:before 65 :after]"
+
+  test "malformed forms in skipped branches do not prevent execution":
+    var vm: Interpreter
+    check vm.eval("(if false (let [x] x) 42)").integer == 42
+    expect EvalError:
+      discard vm.eval("(if true (let [x] x) 42)")
 
   test "quote preserves nested symbols and lists as data":
     var vm: Interpreter

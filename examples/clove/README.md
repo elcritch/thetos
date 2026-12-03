@@ -31,7 +31,7 @@ persist across prompts. Use `-e` to evaluate an expression, or pipe a program
 on standard input. Each batch run prints the value of its last form.
 
 ```console
-$ nim r --hints:off examples/clove/clove.nim -e '(count #{:a :b})'
+$ nim r --hints:off src/thetos/clove/clove.nim -e '(count #{:a :b})'
 2
 ```
 
@@ -60,7 +60,7 @@ keeps the first of any equal members.
 Reuse an `Interpreter` to evaluate several submissions in the same session.
 
 ```nim
-import examples/clove/clove
+import thetos/clove/clove
 
 var vm: Interpreter
 discard vm.eval("(def hits [1 2])")
@@ -71,13 +71,21 @@ doAssert $vm.eval("hits") == "[1 2]"
 An `EvalError` carries a source name and position. A function body keeps the
 source location from its definition when invoked from a later submission.
 
+Clove compiles each form into instructions for a stack VM. Local bindings use
+numbered slots, and closures share compiled function bodies and retain their own
+captured values. The VM uses Thetos vectors for compiled constants, source
+positions, and captures. The instruction stream and working stacks use
+contiguous buffers, so builtins can borrow their arguments as an open array.
+The VM uses Nim's computed-goto dispatch on supported C compilers. Build with
+`-d:cloveSwitchDispatch` to select ordinary `case` dispatch.
+
 ## Read source forms
 
 `readForms` returns the top-level forms in source order. `iterForms` yields each
 form as the reader finishes it. Both work independently of the evaluator.
 
 ```nim
-import examples/clove/reader
+import thetos/clove/reader
 
 let forms = readForms("""
   (let [before {:hits [1 2]}

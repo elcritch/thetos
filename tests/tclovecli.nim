@@ -1,5 +1,5 @@
 import std/[os, osproc, streams, strutils, tempfiles, unittest]
-import ../examples/clove/clove
+import thetos/clove/clove
 
 # Reuse the compiled test executable as the CLI so each run gets its own
 # standard streams and exit code. The second mode simulates a terminal on CI.

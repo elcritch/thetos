@@ -1,5 +1,5 @@
 import std/[strutils, unittest]
-import ../examples/clove/reader
+import thetos/clove/reader
 from thetos/private/runtime import liveAllocations
 
 proc checkError(input, message: string, offset, line, column: int) =

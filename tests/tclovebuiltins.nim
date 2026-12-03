@@ -1,6 +1,6 @@
 import std/unittest
 from thetos/private/runtime import liveAllocations
-import ../examples/clove/[builtins, values]
+import thetos/clove/[builtins, values]
 
 proc core(name: string, args: varargs[Value]): Value =
   callBuiltin(name, args)
