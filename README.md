@@ -638,6 +638,12 @@ let d = c.update do (cfg: Config) -> Config:
   result.limits.add 4
 assert c.limits.len == 2 and d.limits.len == 3
 
+# `mget` edits in place when this box is the only owner, and copies first
+# when the value is shared, so `d` keeps its own limits.
+var e = d
+e.mget().retries = 7
+assert e.retries == 7 and d.retries == 5
+
 assert default(Box[int]).isEmpty           # `[]` on an empty box raises
 assert default(Box[Config]).copyWith(name = "x").retries == 3   # starts from defaults
 ```
@@ -647,6 +653,12 @@ the result. When the box is not used afterwards and nothing else holds it,
 the value is moved rather than copied (`move(a).copyWith(...)` forces this).
 Field names and visibility are checked as ordinary field assignments, so
 private fields stay private.
+
+`mget` gives copy-on-write `var` access for values that are built up or
+edited in several steps. It costs one reference-count check when the box is
+the only owner and a single copy of the value when it is shared; an empty box
+starts from `default(T)`. Like any `var` access it must not be held across a
+copy of the same box.
 
 `boxAccessors(T)` generates a getter on `Box[T]` for each field of the
 object type `T`, exported when the field is. Fields private to another

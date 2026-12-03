@@ -55,6 +55,16 @@ when not declared(privateBoxModule):
   template writableBox(b: untyped): untyped =
     writableBoxImpl(b)
 
+proc mget*[T](b: var Box[T]): var T =
+  ## Copy-on-write mutable access to the boxed value.
+  ##
+  ## When `b` is the only owner, the value is edited in place. Otherwise `b`
+  ## first gets its own copy, so other boxes never see the change. An empty
+  ## box is first filled with `default(T)`.
+  if b.node == nil:
+    b = box(default(T))
+  writableBoxImpl(b)
+
 proc isEmpty*[T](b: Box[T]): bool {.inline.} =
   ## True for a default-initialized or moved-from box.
   b.node == nil

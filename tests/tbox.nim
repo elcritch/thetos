@@ -54,6 +54,34 @@ suite "Box":
     expect ValueError:
       discard e[]
 
+  test "mget edits a sole owner in place":
+    var a = box(Holder(item: Counted(id: 1), label: "a"))
+    copies = 0
+    a.mget().label = "b"
+    a.mget().item.id = 2
+    check copies == 0
+    check a[].label == "b" and a[].item.id == 2
+
+  test "mget copies a shared value before editing":
+    var a = box(Holder(item: Counted(id: 1), label: "a"))
+    let b = a
+    copies = 0
+    a.mget().label = "changed"
+    check copies == 1
+    check a[].label == "changed"
+    check b[].label == "a"
+    check a != b
+    # `a` now owns its copy, so further edits do not copy again.
+    copies = 0
+    a.mget().item.id = 3
+    check copies == 0 and b[].item.id == 1
+
+  test "mget fills an empty box with the default value":
+    var e = default(Box[seq[int]])
+    e.mget().add 7
+    check not e.isEmpty
+    check e[] == @[7]
+
   test "copyWith replaces fields and leaves the original":
     let a = box(Record(id: 1, name: "a"))
     let b = a.copyWith(name = "b")
