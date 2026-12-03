@@ -1,9 +1,9 @@
 ## Run Clove bytecode with a value stack and explicit call frames.
 
 import std/options
-import ./[builtins, bytecode, compiler, values]
+import ./[builtins, bytecode, compiler, conversions, values]
 
-export values
+export conversions, values
 
 type
   Interpreter* = object
@@ -194,16 +194,25 @@ proc run(vm: var Interpreter, code: FunctionCode): Value =
     of opError:
       frame.code.fail(pc, $frame.code.constants[operand].text)
 
+proc definitionSymbol(name: string): ImmStr =
+  let forms = readForms(name)
+  if forms.len != 1 or not validBinding(forms[0]) or forms[0].text != name:
+    raise newException(ValueError, "definition name must be an unqualified symbol")
+  forms[0].text
+
+proc defineValue*[T](vm: var Interpreter, name: string, value: T) =
+  ## Convert a Nim value with `toClove` and bind it in this session.
+  ## Replace an existing binding only after the name and value are valid.
+  let symbol = definitionSymbol(name)
+  vm.globals[symbol] = toClove(value)
+
 proc defineFunction*(vm: var Interpreter, name: string, callback: NativeFunction) =
   ## Bind a Nim closure as a Clove function in this session, replacing any existing binding.
   ## The callback checks its arguments. Its catchable errors become `EvalError` at the call site.
   ## Raise `ValueError` for a nil callback or a name that is not one unqualified symbol.
   if callback == nil:
     raise newException(ValueError, "function callback must be non-nil")
-  let forms = readForms(name)
-  if forms.len != 1 or not validBinding(forms[0]) or forms[0].text != name:
-    raise newException(ValueError, "function name must be an unqualified symbol")
-  let symbol = forms[0].text
+  let symbol = definitionSymbol(name)
   vm.globals[symbol] = Value(
     kind: ValueKind.Function, function: CloveFunction(name: symbol, callback: callback)
   )

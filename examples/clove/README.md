@@ -93,6 +93,29 @@ vm.addCounter()
 doAssert $vm.eval("[(next-number) (next-number)]") == "[1 2]"
 ```
 
+Use `defineValue` to bind a typed Nim value in Clove and `fromClove` to
+convert a result back to a named Nim type. A callback can use those same
+conversions on its arguments and return `toClove(result)`.
+
+```nim
+import thetos/clove/clove
+
+var vm: Interpreter
+let samples = toTrieVec([1, 2])
+vm.defineValue("samples", samples)
+let updated = fromClove(vm.eval("(conj samples 3)"), TrieVec[int])
+doAssert updated == toTrieVec([1, 2, 3])
+doAssert samples.len == 2
+```
+
+The conversions support nested `TrieVec`, `TrieMap`, and `TrieSet`
+collections with `ImmStr`, Nim strings, booleans, integers, or `Value`
+elements. Use a `Value` key type to preserve Clove keywords and symbols
+in a typed map. Clove lists and vectors both convert to `TrieVec`.
+Collections that already store `Value` share their storage, as do
+`ImmStr` strings. A kind mismatch or an out-of-range integer raises
+`ValueError`.
+
 Clove compiles each form into instructions for a stack VM. Local bindings use
 numbered slots, and closures share compiled function bodies and retain their own
 captured values. The VM uses Thetos vectors for compiled constants, source

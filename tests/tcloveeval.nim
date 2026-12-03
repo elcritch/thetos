@@ -143,6 +143,79 @@ suite "Clove evaluator":
     expect EvalError:
       discard vm.eval("valid-name")
 
+  test "typed Thetos collections pass between the interpreter and Nim callbacks":
+    type Hits = TrieMap[ImmStr, TrieVec[int16]]
+    let key = "hits".toImmStr()
+    let original = toTrieMap({key: toTrieVec([1'i16, 2'i16])})
+    var vm: Interpreter
+    vm.defineValue("initial", original)
+    vm.defineFunction(
+      "append-hit",
+      proc(args: openArray[Value]): Value =
+        var state = fromClove(args[0], Hits)
+        state[key] = state[key].pushBack(fromClove(args[1], int16))
+        toClove(state),
+    )
+    let updated = fromClove(vm.eval("(append-hit initial 3)"), Hits)
+    check updated[key] == toTrieVec([1'i16, 2'i16, 3'i16])
+    check fromClove(vm.eval("initial"), Hits) == original
+    check original[key].len == 2
+
+  test "conversions handle nested maps, sets, lists, and scalars":
+    let nested = toTrieVec([toTrieMap({"odd": toTrieSet([1, 3])})])
+    check fromClove(toClove(nested), typeof(nested)) == nested
+    var vm: Interpreter
+    check fromClove(vm.eval("'(4 5)"), TrieVec[uint8]) == toTrieVec([4'u8, 5'u8])
+    check fromClove(toClove("a\0b"), string) == "a\0b"
+    check fromClove(toClove(true), bool)
+    check fromClove(toClove(uint64(high(int64))), uint64) == uint64(high(int64))
+
+  test "typed maps can preserve Clove keywords and symbols as keys":
+    var vm: Interpreter
+    let input = vm.eval("{:hits 1 'hits 2 \"hits\" 3}")
+    let mapped = fromClove(input, TrieMap[Value, int])
+    check mapped[Value(kind: ValueKind.Keyword, text: "hits".toImmStr())] == 1
+    check mapped[Value(kind: ValueKind.Symbol, text: "hits".toImmStr())] == 2
+    check mapped[toClove("hits")] == 3
+    check toClove(mapped) == input
+
+  test "Clove-native Thetos types round-trip without allocating":
+    let text = "sample".toImmStr()
+    let vec = toTrieVec([toClove(text), toClove(2)])
+    let map = toTrieMap({toClove(text): toClove(2)})
+    let members = toTrieSet([toClove(text), toClove(2)])
+    let before = liveAllocations()
+    let textRoundTrip = fromClove(toClove(text), ImmStr)
+    let vecRoundTrip = fromClove(toClove(vec), TrieVec[Value])
+    let mapRoundTrip = fromClove(toClove(map), TrieMap[Value, Value])
+    let setRoundTrip = fromClove(toClove(members), TrieSet[Value])
+    check liveAllocations() == before
+    check textRoundTrip == text
+    check vecRoundTrip == vec
+    check mapRoundTrip == map
+    check setRoundTrip == members
+
+  test "invalid conversions report errors without replacing bindings":
+    var vm: Interpreter
+    vm.defineValue("held", toTrieVec([1]))
+    let overflow = toTrieVec([1'u64, high(uint64)])
+    let mismatched = vm.eval("[1 :not-an-integer]")
+    let before = liveAllocations()
+    expect ValueError:
+      vm.defineValue("held", overflow)
+    expect ValueError:
+      discard fromClove(mismatched, TrieVec[int])
+    check liveAllocations() == before
+    expect ValueError:
+      discard fromClove(toClove(-1), uint64)
+    expect ValueError:
+      discard fromClove(toClove(128), int8)
+    expect ValueError:
+      discard fromClove(vm.eval(":sample"), ImmStr)
+    expect ValueError:
+      vm.defineValue("invalid/name", 3)
+    check fromClove(vm.eval("held"), TrieVec[int]) == toTrieVec([1])
+
   test "a builtin receives all arguments without consuming surrounding operands":
     var vm: Interpreter
     let result = vm.eval("[:before (+" & repeat(" 1", 65) & ") :after]")
