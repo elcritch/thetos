@@ -65,7 +65,7 @@ proc raiseEmptyBox() {.noinline, noreturn, canRaise.} =
   else:
     raise newException(ValueError, "empty Box")
 
-proc `[]`*[T](b: Box[T]): lent T {.canRaise.} =
+proc `[]`*[T](b: Box[T]): lent T {.inline, canRaise.} =
   ## The boxed value. Raises `ValueError` for an empty box.
   if b.node == nil:
     raiseEmptyBox()

@@ -10,6 +10,7 @@
 ##   `SortedSet[T] <thetos/sortedset.html>`_: comparison-ordered AVL trees
 ## * `PriorityQueue[T] <thetos/priorityqueue.html>`_: meldable min-priority queue
 ## * `TrieVec[T] <thetos/trievec.html>`_: radix-balanced vector
+## * `ImmVec[T] <thetos/immvec.html>`_: immutable vector with flat storage
 ## * `FlexVec[T] <thetos/flexvec.html>`_: relaxed radix-balanced vector with
 ##   O(log n) concatenation and slicing, and `FlexDeque[T]`, the same with
 ##   amortized O(1) `pushFront`
@@ -35,8 +36,8 @@
 import
   thetos/[
     triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
-    flexvec, box, atom, immstr, flexstr, priorityqueue,
+    flexvec, immvec, box, atom, immstr, flexstr, priorityqueue,
   ]
 export
   triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
-  flexvec, box, atom, immstr, flexstr, priorityqueue
+  flexvec, immvec, box, atom, immstr, flexstr, priorityqueue
