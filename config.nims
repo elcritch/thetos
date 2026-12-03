@@ -3,6 +3,8 @@ import std/[os, strutils]
 
 --mm:atomicArc
 --threads:on
+# The Nim syntax front end for Clove imports the compiler's parser.
+switch("path", "$nim")
 
 proc testFiles(): seq[string] =
   for testFile in listFiles("tests/"):

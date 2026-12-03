@@ -199,6 +199,9 @@ proc isEmpty*(fn: CloveFunction): bool {.inline.} =
 proc `[]`*(fn: CloveFunction): lent ClosureData {.inline.} =
   fn.data[]
 
-proc identity*(fn: CloveFunction): pointer {.inline.} =
+proc identity*(fn: CloveFunction): pointer {.inline, raises: [].} =
   if not fn.isEmpty:
-    result = cast[pointer](addr fn.data[])
+    try:
+      result = cast[pointer](addr fn.data[])
+    except ValueError:
+      discard # Unreachable: the box is not empty.

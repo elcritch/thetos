@@ -19,7 +19,7 @@ proc truthy*(value: Value): bool =
   ## Only nil and false are false in a conditional.
   value.kind != ValueKind.Nil and (value.kind != ValueKind.Bool or value.boolean)
 
-proc hash*(value: Value): Hash {.gcsafe.} =
+proc hash*(value: Value): Hash {.gcsafe, raises: [].} =
   ## Lists and vectors share a hash when their elements compare equal.
   let tag = if value.kind == ValueKind.Vector: ValueKind.List else: value.kind
   let payload =
@@ -51,7 +51,7 @@ proc hash*(value: Value): Hash {.gcsafe.} =
       hash(value.future)
   !$(hash(tag) !& payload)
 
-proc `==`*(left, right: Value): bool {.gcsafe.} =
+proc `==`*(left, right: Value): bool {.gcsafe, raises: [].} =
   ## Sequential values compare element by element. Each closure has its own identity.
   if left.kind != right.kind:
     const sequences = {ValueKind.List, ValueKind.Vector}
