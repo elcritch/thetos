@@ -63,7 +63,8 @@ proc resolve(vm: Interpreter, name: ImmStr, code: FunctionCode, pc: int): Value 
       return Value(kind: ValueKind.Builtin, text: builtin)
   code.fail(pc, "unbound symbol '" & $name & "'")
 
-const futuresUnavailable = "Clove futures require --threads:on and --mm:atomicArc"
+const futuresUnavailable =
+  "Clove futures require --threads:on and one of --mm:arc, --mm:orc, or --mm:atomicArc"
 
 proc deref(
     vm: Interpreter, args: openArray[Value], code: FunctionCode, pc: int
@@ -73,15 +74,15 @@ proc deref(
     code.fail(pc, "deref expects a future")
   when futuresSupported:
     let outcome = args[0].future.awaitResult(vm.queue)
-    if outcome.error of EvalError:
-      # Each deref raises a fresh exception so tracebacks can be recorded independently.
-      let original = (ref EvalError)(outcome.error)
-      let error = newException(EvalError, original.msg)
-      error.sourceName = original.sourceName
-      error.position = original.position
-      raise error
-    if outcome.error != nil:
-      code.fail(pc, outcome.error.msg)
+    if outcome.failed:
+      let failure = outcome.failure
+      if failure.located:
+        # Reconstruct the exception on the thread that dereferenced the future.
+        let error = newException(EvalError, $failure.message)
+        error.sourceName = $failure.sourceName
+        error.position = failure.position
+        raise error
+      code.fail(pc, $failure.message)
     result = outcome.value
   else:
     code.fail(pc, futuresUnavailable)
@@ -146,19 +147,9 @@ proc invoke(
     code.fail(pc, "cannot call a value of kind " & $callee.kind)
 
 when futuresSupported:
-  proc evaluateFuture(vm: var Interpreter, fn: CloveFunction): Value {.gcsafe.}
-
-  proc submitFuture(
-      queue: WorkerQueue, fn: CloveFunction, globals: TrieMap[ImmStr, Value]
-  ): FutureState[Value] =
-    queue.submit(
-      proc(workerQueue: WorkerQueue): Outcome[Value] {.gcsafe.} =
-        var child = Interpreter(globals: globals, queue: workerQueue)
-        try:
-          result.value = child.evaluateFuture(fn)
-        except CatchableError as error:
-          result.error = error
-    )
+  proc runWorkerJob(
+    queue: WorkerQueue, job: FutureJob
+  ): FutureOutcome {.nimcall, gcsafe.}
 
 proc run(
     vm: var Interpreter,
@@ -268,7 +259,7 @@ proc run(
         let fn = stack.pop().function
         let future =
           try:
-            vm.queue.submitFuture(fn, vm.globals)
+            vm.queue.submit(FutureJob(function: fn, globals: vm.globals), runWorkerJob)
           except ResourceExhaustedError as error:
             body[].fail(pc, error.msg, error)
         stack.add(Value(kind: ValueKind.Future, future: future))
@@ -278,8 +269,29 @@ proc run(
       body[].fail(pc, $body.constants[operand].text)
 
 when futuresSupported:
-  proc evaluateFuture(vm: var Interpreter, fn: CloveFunction): Value {.gcsafe.} =
-    vm.run(fn[].code, fn, worker = true)
+  proc runWorkerJob(
+      queue: WorkerQueue, job: FutureJob
+  ): FutureOutcome {.nimcall, gcsafe.} =
+    var child = Interpreter(globals: job.globals, queue: queue)
+    try:
+      result = FutureOutcome(
+        failed: false,
+        value: child.run(job.function[].code, job.function, worker = true),
+      )
+    except EvalError as error:
+      result = FutureOutcome(
+        failed: true,
+        failure: FutureFailure(
+          message: error.msg.toImmStr(),
+          located: true,
+          sourceName: error.sourceName.toImmStr(),
+          position: error.position,
+        ),
+      )
+    except CatchableError as error:
+      result = FutureOutcome(
+        failed: true, failure: FutureFailure(message: error.msg.toImmStr())
+      )
 
 proc definitionSymbol(name: string): ImmStr =
   let forms = readForms(name)
@@ -328,8 +340,15 @@ proc callbackSymbol(name: string, isNil: bool): ImmStr =
   definitionSymbol(name)
 
 template checkCallbackEnvironment(T: typedesc) =
-  when futuresSupported and holdsLocalContainers(T):
-    {.error: "Clove future environments require shared Thetos containers".}
+  when futuresSupported:
+    # Workers retain the globals snapshot, including caller-only bindings.
+    when holdsLocalContainers(T):
+      {.error: "Clove future environments require shared Thetos containers".}
+    elif not defined(gcAtomicArc) and holdsNimRefs(T):
+      {.
+        error:
+          "Clove future environments require --mm:atomicArc to hold Nim refs or closures"
+      .}
 
 proc defineFunction*(vm: var Interpreter, name: string, callback: NativeFunction) =
   ## Bind a Nim proc as a Clove function in this session, replacing any existing binding.
@@ -347,6 +366,7 @@ proc defineFunction*[T](
 ) =
   ## Bind a Nim proc with a typed environment owned by the resulting Clove function.
   ## A callback can update state through handles such as `AtomRef` in its environment.
+  ## With futures enabled under ARC or ORC, the environment cannot hold Nim refs or closures.
   checkCallbackEnvironment(T)
   let symbol = callbackSymbol(name, callback == nil)
   vm.bindCallback(
@@ -379,6 +399,7 @@ proc defineThreadSafeFunction*[T](
 ) =
   ## Bind a Nim proc with a typed environment for use on future workers.
   ## Synchronize access to any shared mutable state in the environment.
+  ## With futures enabled under ARC or ORC, the environment cannot hold Nim refs or closures.
   checkCallbackEnvironment(T)
   let symbol = callbackSymbol(name, callback == nil)
   vm.bindCallback(

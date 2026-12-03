@@ -2,7 +2,15 @@
 
 import ../[box, immvec, triemap, trieset]
 import ../private/core
-import ./[futures, reader]
+import ./reader
+
+const futuresSupported* =
+  compileOption("threads") and (
+    defined(gcArc) or defined(gcOrc) or defined(gcAtomicArc)
+  )
+
+when futuresSupported:
+  import ../atom
 
 type
   Opcode* = enum
@@ -81,7 +89,45 @@ type
     of ValueKind.Function:
       function*: CloveFunction
     of ValueKind.Future:
-      future*: FutureState[Value]
+      future*: FutureState
+
+  FutureState* = object
+    when futuresSupported:
+      cell*: AtomRef[FuturePayload]
+
+  FuturePhase* {.pure.} = enum
+    Pending
+    Running
+    Completed
+
+  FuturePayload* = object
+    case phase*: FuturePhase
+    of FuturePhase.Pending:
+      job*: FutureJob
+    of FuturePhase.Running:
+      discard
+    of FuturePhase.Completed:
+      outcome*: FutureOutcome
+
+  FutureJob* = object
+    function*: CloveFunction
+    globals*: TrieMap[ImmStr, Value]
+
+  FutureOutcome* = object
+    case failed*: bool
+    of false:
+      value*: Value
+    of true:
+      failure*: FutureFailure
+
+  FutureFailure* = object
+    message*: ImmStr
+    case located*: bool
+    of false:
+      discard
+    of true:
+      sourceName*: ImmStr
+      position*: SourcePosition
 
   CloveFunction* = object
     data: Box[ClosureData]

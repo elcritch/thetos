@@ -139,14 +139,17 @@ job itself, so nested waits can make progress even with both workers busy.
 
 Repeated calls to `deref` return the cached value or report the cached
 error at its original source location. The pool drains its jobs on normal
-process exit. Futures require `--threads:on --mm:atomicArc`.
-Future handles use `AtomRef` for their shared state. Queued jobs and cached
-errors still use Nim-managed references.
+process exit. Enable futures with `--threads:on` and any of `--mm:arc`,
+`--mm:orc`, or `--mm:atomicArc`. Future handles use `AtomRef` for their
+shared state, and `deref` creates a fresh exception from cached error data.
 
 Use `defineThreadSafeFunction` for Nim callbacks that may run in a future.
-Those procs use `nimcall` and Nim's `gcsafe` effect. Use shared Thetos
-containers in their environments and synchronize access to mutable state.
-Callbacks registered with `defineFunction` run on the calling thread.
+Those procs use `nimcall` and Nim's `gcsafe` effect. Synchronize access to
+mutable state. Callbacks registered with `defineFunction` run on the calling
+thread. Future jobs retain all callback environments in the globals snapshot.
+When futures are enabled, use shared versions of any Thetos containers in
+those environments. Environments that contain Nim refs or closures require
+`--mm:atomicArc`.
 
 ## Read source forms
 

@@ -1,9 +1,36 @@
 import std/[strutils, unittest]
 import thetos/clove/clove
 
-when compileOption("threads") and defined(gcAtomicArc):
+when compileOption("threads") and
+    (defined(gcArc) or defined(gcOrc) or defined(gcAtomicArc)):
   import std/[monotimes, os, times]
   import thetos/atom
+
+  type
+    RefEnvironment = tuple[count: ref int]
+    ClosureEnvironment = tuple[read: proc(): int {.closure.}]
+
+  proc readCount(env: RefEnvironment, args: openArray[Value]): Value {.nimcall.} =
+    toClove(env.count[])
+
+  proc emptyResult(
+      env: ClosureEnvironment, args: openArray[Value]
+  ): Value {.nimcall, gcsafe.} =
+    Value()
+
+  static:
+    doAssert compiles(
+      block:
+        var vm: Interpreter
+        vm.defineFunction("count", default(RefEnvironment), readCount)
+    ) == defined(gcAtomicArc)
+    doAssert compiles(
+      block:
+        var vm: Interpreter
+        vm.defineThreadSafeFunction(
+          "empty-result", default(ClosureEnvironment), emptyResult
+        )
+    ) == defined(gcAtomicArc)
 
   suite "Clove futures":
     test "workers capture lexical values and use a snapshot of global definitions":
@@ -19,6 +46,19 @@ when compileOption("threads") and defined(gcAtomicArc):
       check $value == "[15 15 7 2]"
       check $vm.eval("(let [f (future (def current 99) current)] [(deref f) current])") ==
         "[99 2]"
+
+    test "closures and their captured collections can pass through several futures":
+      var vm: Interpreter
+      let value = vm.eval(
+        """
+        (defn make [x] (fn [] (conj x 3)))
+        (let [make-result (future (make [1 2]))
+              result-fn (deref make-result)
+              result (future (result-fn))]
+          [(result-fn) (deref result)])
+        """
+      )
+      check $value == "[[1 2 3] [1 2 3]]"
 
     test "two native workers run concurrently and can await nested futures":
       let arrivals = newAtomRef(0)
@@ -148,12 +188,14 @@ when compileOption("threads") and defined(gcAtomicArc):
         expect EvalError:
           discard vm.eval(source)
 else:
-  suite "Clove futures without atomic ARC and threads":
+  suite "Clove futures in an unsupported build":
     test "the VM reports the required build options":
       var vm: Interpreter
       try:
         discard vm.eval("(future 1)")
         check false
       except EvalError as error:
-        check error.msg.contains("--threads:on and --mm:atomicArc")
+        check error.msg.contains(
+          "--threads:on and one of --mm:arc, --mm:orc, or --mm:atomicArc"
+        )
       check vm.eval("(+ 1 2)").integer == 3
