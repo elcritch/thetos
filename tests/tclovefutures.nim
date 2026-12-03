@@ -90,6 +90,33 @@ when compileOption("threads") and defined(gcAtomicArc):
           check error != prior
           prior = error
 
+    test "concurrent dereferences share one result and keep the future's identity":
+      let permitted = newAtomRef(false)
+      let calls = newAtomRef(0)
+      var vm: Interpreter
+      vm.defineThreadSafeFunction(
+        "publish",
+        proc(args: openArray[Value]): Value {.gcsafe.} =
+          let deadline = getMonoTime() + initDuration(seconds = 5)
+          while not permitted.load():
+            if getMonoTime() >= deadline:
+              raise newException(ValueError, "future was not released")
+            sleep(1)
+          toClove(calls.updateIt(it + 1)),
+      )
+      let future = vm.eval("(def shared (future (publish)))")
+      let identities = toTrieSet([future])
+      discard vm.eval(
+        "(def left (future (deref shared))) (def right (future (deref shared)))"
+      )
+      permitted.store(true)
+      check $vm.eval("[(deref left) (deref right) (deref shared)]") == "[1 1 1]"
+      check calls.load() == 1
+      check vm.eval("shared") in identities
+      let other = vm.eval("(future 1)")
+      check vm.eval("(deref shared)").integer == 1
+      check other notin identities
+
     test "workers reject ordinary Nim callbacks without invoking them":
       var calls = 0
       var vm: Interpreter

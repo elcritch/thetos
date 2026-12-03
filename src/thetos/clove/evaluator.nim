@@ -68,7 +68,7 @@ proc deref(
     vm: Interpreter, args: openArray[Value], code: FunctionCode, pc: int
 ): Value =
   code.checkArity(pc, "deref", args.len, 1, 1)
-  if args[0].kind != ValueKind.Future or args[0].future == nil:
+  if args[0].kind != ValueKind.Future or args[0].future.isEmpty:
     code.fail(pc, "deref expects a future")
   when futuresSupported:
     let outcome = args[0].future.awaitResult(vm.queue)

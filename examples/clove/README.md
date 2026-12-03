@@ -142,8 +142,8 @@ job itself, so nested waits can make progress even with both workers busy.
 Repeated calls to `deref` return the cached value or report the cached
 error at its original source location. The pool drains its jobs on normal
 process exit. Futures require `--threads:on --mm:atomicArc`.
-The future scheduler and Nim callback environments still use Nim-managed
-references.
+Future handles use `AtomRef` for their shared state. Queued jobs, cached
+errors, and Nim callback environments use Nim-managed references.
 
 Use `defineThreadSafeFunction` for Nim callbacks that may run in a future.
 Those callbacks use Nim's `gcsafe` effect and must synchronize access to

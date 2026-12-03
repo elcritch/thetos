@@ -2,7 +2,7 @@
 
 import std/[algorithm, hashes, strutils]
 import ../[triemap, trieset]
-import ./[bytecode, reader]
+import ./[bytecode, futures, reader]
 
 export reader, triemap, trieset
 export CloveFunction, NativeFunction, ThreadSafeFunction, Value, ValueKind
@@ -39,7 +39,7 @@ proc hash*(value: Value): Hash {.gcsafe.} =
     of ValueKind.Function:
       hash(value.function)
     of ValueKind.Future:
-      hash(cast[pointer](value.future))
+      hash(value.future)
   !$(hash(tag) !& payload)
 
 proc `==`*(left, right: Value): bool {.gcsafe.} =

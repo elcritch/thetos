@@ -1,9 +1,12 @@
 ## Worker scheduling and result delivery for Clove futures.
 
+import std/hashes
+
 const futuresSupported* = compileOption("threads") and defined(gcAtomicArc)
 
 when futuresSupported:
   import std/[deques, locks, typedthreads]
+  import ../atom
   when defined(windows):
     from std/winlean import closeHandle
 
@@ -34,20 +37,34 @@ when futuresSupported:
 
     FutureJob*[T] = proc(queue: WorkerQueue): Outcome[T] {.closure, gcsafe.}
 
-    FutureState*[T] = ref object
-      monitor: Monitor
-      queue: WorkerQueue
-      pending: FutureJob[T]
-      outcome: Outcome[T]
-      completed: bool
+    Phase {.pure.} = enum
+      Pending
+      Running
+      Completed
+
+    FuturePayload[T] = object
+      case phase: Phase
+      of Phase.Pending:
+        job: FutureJob[T]
+      of Phase.Running:
+        discard
+      of Phase.Completed:
+        outcome: Outcome[T]
+
+    FutureState*[T] = object
+      state: AtomRef[FuturePayload[T]]
 
   var
     poolLock: Lock
+    resultLock: Lock
+    resultChanged: Cond
     pool: ptr PoolState
     shuttingDown: bool
     inWorker {.threadvar.}: bool
 
   initLock(poolLock)
+  initLock(resultLock)
+  initCond(resultChanged)
 
   proc `=destroy`(monitor: Monitor) =
     if monitor.initialized:
@@ -116,21 +133,30 @@ when futuresSupported:
       raise
     result = state
 
+  proc claim[T](future: FutureState[T]): FutureJob[T] =
+    # Serialize claims and completion checks with the waiters.
+    acquire(resultLock)
+    defer:
+      release(resultLock)
+    let snapshot = future.state.load()
+    if snapshot.phase == Phase.Pending:
+      future.state.store(FuturePayload[T](phase: Phase.Running))
+      result = snapshot.job
+
   proc runPending[T](future: FutureState[T], queue: WorkerQueue) {.gcsafe.} =
-    acquire(future.monitor.lock)
-    let job = move(future.pending)
-    release(future.monitor.lock)
+    let job = future.claim()
     if job != nil:
       let outcome = job(queue)
-      acquire(future.monitor.lock)
-      future.outcome = outcome
-      future.completed = true
-      broadcast(future.monitor.changed)
-      release(future.monitor.lock)
+      acquire(resultLock)
+      defer:
+        release(resultLock)
+      future.state.store(FuturePayload[T](phase: Phase.Completed, outcome: outcome))
+      broadcast(resultChanged)
 
   proc enqueue[T](queue: WorkerQueue, job: FutureJob[T]): FutureState[T] =
-    let future = FutureState[T](queue: queue, pending: job)
-    future.monitor.init()
+    let future = FutureState[T](
+      state: newAtomRef(FuturePayload[T](phase: Phase.Pending, job: job))
+    )
     acquire(queue.monitor.lock)
     defer:
       release(queue.monitor.lock)
@@ -158,15 +184,35 @@ when futuresSupported:
     result = (addr pool.queue).enqueue(job)
 
   proc awaitResult*[T](future: FutureState[T], queue: WorkerQueue): Outcome[T] =
-    if queue != nil and queue == future.queue:
+    let snapshot = future.state.load()
+    if snapshot.phase == Phase.Completed:
+      return snapshot.outcome
+    if queue != nil:
       # Claim the awaited job directly when every worker might be waiting.
       future.runPending(queue)
-    acquire(future.monitor.lock)
+    acquire(resultLock)
     defer:
-      release(future.monitor.lock)
-    while not future.completed:
-      wait(future.monitor.changed, future.monitor.lock)
-    result = future.outcome
+      release(resultLock)
+    while true:
+      let snapshot = future.state.load()
+      if snapshot.phase == Phase.Completed:
+        return snapshot.outcome
+      wait(resultChanged, resultLock)
 
 else:
-  type FutureState*[T] = ref object
+  type FutureState*[T] = object
+
+proc isEmpty*[T](future: FutureState[T]): bool {.inline.} =
+  when futuresSupported: future.state.isNil else: true
+
+proc `==`*[T](left, right: FutureState[T]): bool {.inline.} =
+  when futuresSupported:
+    left.state == right.state
+  else:
+    true
+
+proc hash*[T](future: FutureState[T]): Hash {.inline.} =
+  when futuresSupported:
+    hash(future.state)
+  else:
+    Hash(0)
