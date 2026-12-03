@@ -1,7 +1,7 @@
 ## Read source forms for Clove, the Thetos Clojure demo.
 
 import std/[parseutils, strutils, unicode]
-import thetos/[immstr, trievec]
+import ../[immstr, trievec]
 
 export immstr, trievec
 

@@ -1,7 +1,7 @@
 ## Runtime values for Clove. Collections can themselves be keys in a map or set.
 
 import std/[algorithm, hashes, strutils]
-import thetos/[triemap, trieset]
+import ../[triemap, trieset]
 import ./reader
 
 export reader, triemap, trieset
