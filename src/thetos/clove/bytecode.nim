@@ -32,6 +32,9 @@ type
     opInsert
     opInclude
     opFuture
+    opTry ## Push a handler that resumes at the operand's instruction.
+    opEndTry ## Pop the innermost handler after its body finished normally.
+    opThrow
     opError
 
   Instruction* = object
@@ -69,6 +72,7 @@ type
     Vector
     Map
     Set
+    Record
     Builtin
     Function
     Future
@@ -87,8 +91,9 @@ type
       text*: ImmStr
     of ValueKind.List, ValueKind.Vector:
       elements*: TrieVec[Value] ## Elements in logical order.
-    of ValueKind.Map:
+    of ValueKind.Map, ValueKind.Record:
       entries*: TrieMap[Value, Value]
+      recordType*: ImmStr ## A record's type name. Empty for a map.
     of ValueKind.Set:
       members*: TrieSet[Value]
     of ValueKind.Function:
@@ -127,6 +132,8 @@ type
 
   FutureFailure* = object
     message*: ImmStr
+    thrown*: bool ## The job raised `value` with `throw`.
+    value*: Value
     case located*: bool
     of false:
       discard

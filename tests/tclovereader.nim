@@ -216,6 +216,25 @@ suite "Clove reader":
       except ReaderError as error:
         check not (error of IncompleteInputError)
 
+  test "prints forms back to reader syntax":
+    let source = """(defn f [x] {:k "a\"b\n" :set #{1.5 nil true} :q '(a ##Inf)})"""
+    let form = readForms(source)[0]
+    check $form ==
+      """(defn f [x] {:k "a\"b\n" :set #{1.5 nil true} :q (quote (a ##Inf))})"""
+    check $readForms($form)[0] == $form
+    let wide = readForms(
+      "(defn f [n] (let [alpha 1 beta {:k 2}] (+ alpha beta alpha beta alpha beta)))"
+    )[0]
+    check toSource(wide, width = 30) == """(defn f [n]
+  (let [alpha 1
+        beta {:k 2}]
+    (+ alpha
+      beta
+      alpha
+      beta
+      alpha
+      beta)))"""
+
   test "read errors release complete forms and partially built collections":
     for input in ["[1] :ok {:a [1] :b [2", "[:x 2)", "{:a 1 [2", "{[1] [2)", "{[1]}"]:
       let before = liveAllocations()
