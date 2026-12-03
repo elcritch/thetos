@@ -1,6 +1,7 @@
 ## Instructions and values shared by the Clove compiler and evaluator.
 
 import ../[box, immvec, triemap, trieset]
+import ../private/core
 import ./[futures, reader]
 
 type
@@ -85,19 +86,51 @@ type
   CloveFunction* = object
     data: Box[ClosureData]
 
+  CallbackStorage* = object
+    data*: pointer
+    release: proc(data: pointer) {.nimcall, gcsafe, raises: [].}
+
   ClosureData* = object
     code*: Box[FunctionCode]
     captures*: TrieVec[Value]
     name*: ImmStr
-    callback*: NativeFunction
-    threadSafeCallback*: ThreadSafeFunction
+    environment*: CallbackStorage
+    callback*: NativeDispatch
+    threadSafeCallback*: ThreadSafeDispatch
 
-  NativeFunction* = proc(args: openArray[Value]): Value {.closure.}
+  NativeFunction* = proc(args: openArray[Value]): Value {.nimcall.}
     ## An embedded Nim function. The argument slice is borrowed for the call.
 
   ThreadSafeFunction* =
-    proc(args: openArray[Value]): Value {.closure, gcsafe, raises: [CatchableError].}
+    proc(args: openArray[Value]): Value {.nimcall, gcsafe, raises: [CatchableError].}
     ## An embedded Nim function that can also run on workers.
+
+  NativeFunctionWithEnv*[T] = proc(env: T, args: openArray[Value]): Value {.nimcall.}
+  ThreadSafeFunctionWithEnv*[T] = proc(env: T, args: openArray[Value]): Value {.
+    nimcall, gcsafe, raises: [CatchableError]
+  .}
+
+  NativeDispatch* = proc(data: pointer, args: openArray[Value]): Value {.nimcall.}
+  ThreadSafeDispatch* = proc(data: pointer, args: openArray[Value]): Value {.
+    nimcall, gcsafe, raises: [CatchableError]
+  .}
+
+proc `=destroy`(storage: CallbackStorage) =
+  if storage.data != nil:
+    storage.release(storage.data)
+
+proc `=copy`(dest: var CallbackStorage, source: CallbackStorage) {.error.}
+proc `=dup`(source: CallbackStorage): CallbackStorage {.error.}
+
+proc releaseCallback[T](data: pointer) {.nimcall, gcsafe, raises: [].} =
+  destroyStored(cast[ptr T](data)[])
+  freeAlignedRaw(data, alignof(T))
+
+proc storeCallback*[T](value: sink T): CallbackStorage =
+  let data = cast[ptr T](allocAlignedRaw(sizeof(T), alignof(T)))
+  var storage = CallbackStorage(data: data, release: releaseCallback[T])
+  data[] = value
+  move(storage)
 
 proc initCloveFunction*(data: sink ClosureData): CloveFunction =
   CloveFunction(data: box(data))

@@ -5,7 +5,9 @@ import ../[triemap, trieset]
 import ./[bytecode, futures, reader]
 
 export reader, triemap, trieset
-export CloveFunction, NativeFunction, ThreadSafeFunction, Value, ValueKind
+export
+  CloveFunction, NativeFunction, NativeFunctionWithEnv, ThreadSafeFunction,
+  ThreadSafeFunctionWithEnv, Value, ValueKind
 
 proc hash*(fn: CloveFunction): Hash {.inline.} =
   hash(fn.identity())

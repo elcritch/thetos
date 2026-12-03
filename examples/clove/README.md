@@ -72,25 +72,23 @@ doAssert $vm.eval("hits") == "[1 2]"
 An `EvalError` carries a source name and position. A function body keeps the
 source location from its definition when invoked from a later submission.
 
-Use `defineFunction` to expose a Nim closure as a function in a session. The
-closure receives the evaluated arguments and returns a `Value`. It can check
-arity and types and raise a catchable exception, which Clove reports as an
-`EvalError` at the call site.
+Use `defineFunction` to expose a Nim `nimcall` proc in a session. The proc
+receives the evaluated arguments and returns a `Value`. To pass state,
+register a typed environment before the proc argument. Clove owns that
+environment and passes it as the first argument on each call. Catchable
+exceptions become `EvalError`s at the Clove call site.
 
 ```nim
 import thetos/clove/clove
+import thetos/atom
 
-proc addCounter(vm: var Interpreter) =
-  var count = 0'i64
-  vm.defineFunction("next-number", proc(args: openArray[Value]): Value =
-    if args.len != 0:
-      raise newException(ValueError, "next-number takes no arguments")
-    inc count
-    Value(kind: ValueKind.Integer, integer: count)
-  )
+proc nextNumber(count: AtomRef[int64], args: openArray[Value]): Value {.nimcall.} =
+  if args.len != 0:
+    raise newException(ValueError, "next-number takes no arguments")
+  toClove(count.updateIt(it + 1))
 
 var vm: Interpreter
-vm.addCounter()
+vm.defineFunction("next-number", newAtomRef(0'i64), nextNumber)
 doAssert $vm.eval("[(next-number) (next-number)]") == "[1 2]"
 ```
 
@@ -142,13 +140,13 @@ job itself, so nested waits can make progress even with both workers busy.
 Repeated calls to `deref` return the cached value or report the cached
 error at its original source location. The pool drains its jobs on normal
 process exit. Futures require `--threads:on --mm:atomicArc`.
-Future handles use `AtomRef` for their shared state. Queued jobs, cached
-errors, and Nim callback environments use Nim-managed references.
+Future handles use `AtomRef` for their shared state. Queued jobs and cached
+errors still use Nim-managed references.
 
 Use `defineThreadSafeFunction` for Nim callbacks that may run in a future.
-Those callbacks use Nim's `gcsafe` effect and must synchronize access to
-any mutable state they share. Callbacks registered with `defineFunction`
-run on the calling thread.
+Those procs use `nimcall` and Nim's `gcsafe` effect. Use shared Thetos
+containers in their environments and synchronize access to mutable state.
+Callbacks registered with `defineFunction` run on the calling thread.
 
 ## Read source forms
 

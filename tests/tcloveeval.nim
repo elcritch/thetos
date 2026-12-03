@@ -1,6 +1,21 @@
 import std/[strutils, unittest]
+import thetos/atom
 import thetos/clove/evaluator
 import thetos/private/runtime
+
+static:
+  doAssert not compiles(
+    block:
+      proc registerCapture(vm: var Interpreter) =
+        var counter = 0
+        vm.defineFunction(
+          "captured",
+          proc(args: openArray[Value]): Value =
+            inc counter
+            toClove(counter),
+        )
+
+  )
 
 suite "Clove evaluator":
   test "retains both snapshots from the sharing example":
@@ -94,31 +109,33 @@ suite "Clove evaluator":
     check vm.eval("(def combine -) (apply-combine 5)").integer == 2
     check vm.eval("(list)").kind == ValueKind.List
 
-  test "registered Nim closures retain state and are first-class Clove functions":
+  test "registered Nim procs retain their typed environment as first-class functions":
     proc defineCounter(vm: var Interpreter) =
-      var counter = 0'i64
       vm.defineFunction(
         "next-number",
-        proc(args: openArray[Value]): Value =
+        newAtomRef(0'i64),
+        proc(counter: AtomRef[int64], args: openArray[Value]): Value {.nimcall.} =
           if args.len != 0:
             raise newException(ValueError, "next-number takes no arguments")
-          inc counter
-          Value(kind: ValueKind.Integer, integer: counter),
+          toClove(counter.updateIt(it + 1)),
       )
 
-    var vm: Interpreter
-    vm.defineCounter()
-    discard vm.eval("(def saved next-number) (defn call-it [f] (f))")
-    check $vm.eval("[(call-it next-number) (saved) (= next-number saved)]") ==
-      "[1 2 true]"
-    check vm.eval("(defn next-number [] 42) (next-number)").integer == 42
-    check vm.eval("(saved)").integer == 3
+    let before = liveAllocations()
+    block:
+      var vm: Interpreter
+      vm.defineCounter()
+      discard vm.eval("(def saved next-number) (defn call-it [f] (f))")
+      check $vm.eval("[(call-it next-number) (saved) (= next-number saved)]") ==
+        "[1 2 true]"
+      check vm.eval("(defn next-number [] 42) (next-number)").integer == 42
+      check vm.eval("(saved)").integer == 3
+    check liveAllocations() == before
 
   test "host callback failures carry the Clove call site":
     var vm: Interpreter
     vm.defineFunction(
       "fail-host",
-      proc(args: openArray[Value]): Value =
+      proc(args: openArray[Value]): Value {.nimcall.} =
         raise newException(IOError, "host unavailable"),
     )
     try:
@@ -133,7 +150,7 @@ suite "Clove evaluator":
 
   test "registering a callback validates the function name and callback":
     var vm: Interpreter
-    let callback: NativeFunction = proc(args: openArray[Value]): Value =
+    let callback: NativeFunction = proc(args: openArray[Value]): Value {.nimcall.} =
       Value()
     for name in ["", "a b", ":a", "foo/bar", "8", "a ; trailing input", "&"]:
       expect ValueError:
@@ -151,7 +168,8 @@ suite "Clove evaluator":
     vm.defineValue("initial", original)
     vm.defineFunction(
       "append-hit",
-      proc(args: openArray[Value]): Value =
+      key,
+      proc(key: ImmStr, args: openArray[Value]): Value {.nimcall.} =
         var state = fromClove(args[0], Hits)
         state[key] = state[key].pushBack(fromClove(args[1], int16))
         toClove(state),

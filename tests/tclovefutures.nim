@@ -25,7 +25,10 @@ when compileOption("threads") and defined(gcAtomicArc):
       var vm: Interpreter
       vm.defineThreadSafeFunction(
         "rendezvous",
-        proc(args: openArray[Value]): Value {.gcsafe.} =
+        arrivals,
+        proc(
+            arrivals: AtomRef[int], args: openArray[Value]
+        ): Value {.nimcall, gcsafe.} =
           arrivals.updateIt(it + 1)
           let deadline = getMonoTime() + initDuration(seconds = 5)
           while arrivals.load() < 2:
@@ -57,7 +60,10 @@ when compileOption("threads") and defined(gcAtomicArc):
         var vm: Interpreter
         vm.defineThreadSafeFunction(
           "wait-for-submission",
-          proc(args: openArray[Value]): Value {.gcsafe.} =
+          permitted,
+          proc(
+              permitted: AtomRef[bool], args: openArray[Value]
+          ): Value {.nimcall, gcsafe.} =
             let deadline = getMonoTime() + initDuration(seconds = 5)
             while not permitted.load():
               if getMonoTime() >= deadline:
@@ -93,16 +99,18 @@ when compileOption("threads") and defined(gcAtomicArc):
     test "concurrent dereferences share one result and keep the future's identity":
       let permitted = newAtomRef(false)
       let calls = newAtomRef(0)
+      type Publication = tuple[permitted: AtomRef[bool], calls: AtomRef[int]]
       var vm: Interpreter
       vm.defineThreadSafeFunction(
         "publish",
-        proc(args: openArray[Value]): Value {.gcsafe.} =
+        Publication((permitted, calls)),
+        proc(env: Publication, args: openArray[Value]): Value {.nimcall, gcsafe.} =
           let deadline = getMonoTime() + initDuration(seconds = 5)
-          while not permitted.load():
+          while not env.permitted.load():
             if getMonoTime() >= deadline:
               raise newException(ValueError, "future was not released")
             sleep(1)
-          toClove(calls.updateIt(it + 1)),
+          toClove(env.calls.updateIt(it + 1)),
       )
       let future = vm.eval("(def shared (future (publish)))")
       let identities = toTrieSet([future])
@@ -118,20 +126,20 @@ when compileOption("threads") and defined(gcAtomicArc):
       check other notin identities
 
     test "workers reject ordinary Nim callbacks without invoking them":
-      var calls = 0
+      let calls = newAtomRef(0)
       var vm: Interpreter
       vm.defineFunction(
         "caller-only",
-        proc(args: openArray[Value]): Value =
-          inc calls
-          toClove(calls),
+        calls,
+        proc(calls: AtomRef[int], args: openArray[Value]): Value {.nimcall.} =
+          toClove(calls.updateIt(it + 1)),
       )
       try:
         discard vm.eval("(deref (future (caller-only)))")
         check false
       except EvalError as error:
         check error.msg.contains("restricted to the calling thread")
-      check calls == 0
+      check calls.load() == 0
       check vm.eval("(caller-only)").integer == 1
 
     test "deref requires exactly one future":

@@ -2,6 +2,7 @@
 
 import std/options
 import ../[box, immvec]
+import ../private/reftraits
 import ./[builtins, bytecode, compiler, conversions, futures, values]
 
 export conversions, values
@@ -100,10 +101,10 @@ proc invoke(
     let fn = addr callee.function[]
     try:
       if fn.threadSafeCallback != nil:
-        return fn.threadSafeCallback(args)
+        return fn.threadSafeCallback(fn.environment.data, args)
       when not worker:
         if fn.callback != nil:
-          return fn.callback(args)
+          return fn.callback(fn.environment.data, args)
     except CatchableError as error:
       code.fail(pc, error.msg, error)
     when worker:
@@ -292,29 +293,100 @@ proc defineValue*[T](vm: var Interpreter, name: string, value: T) =
   let symbol = definitionSymbol(name)
   vm.globals[symbol] = toClove(value)
 
+type
+  NativeBinding[T] = tuple[env: T, callback: NativeFunctionWithEnv[T]]
+  ThreadSafeBinding[T] = tuple[env: T, callback: ThreadSafeFunctionWithEnv[T]]
+
+proc callNative(data: pointer, args: openArray[Value]): Value {.nimcall.} =
+  let callback = cast[ptr NativeFunction](data)
+  callback[](args)
+
+proc callThreadSafe(
+    data: pointer, args: openArray[Value]
+): Value {.nimcall, gcsafe, raises: [CatchableError].} =
+  let callback = cast[ptr ThreadSafeFunction](data)
+  callback[](args)
+
+proc callNativeWithEnv[T](data: pointer, args: openArray[Value]): Value {.nimcall.} =
+  let binding = cast[ptr NativeBinding[T]](data)
+  binding.callback(binding.env, args)
+
+proc callThreadSafeWithEnv[T](
+    data: pointer, args: openArray[Value]
+): Value {.nimcall, gcsafe, raises: [CatchableError].} =
+  let binding = cast[ptr ThreadSafeBinding[T]](data)
+  binding.callback(binding.env, args)
+
+proc bindCallback(vm: var Interpreter, closure: sink ClosureData) =
+  let symbol = closure.name
+  vm.globals[symbol] =
+    Value(kind: ValueKind.Function, function: initCloveFunction(closure))
+
+proc callbackSymbol(name: string, isNil: bool): ImmStr =
+  if isNil:
+    raise newException(ValueError, "function callback must be non-nil")
+  definitionSymbol(name)
+
+template checkCallbackEnvironment(T: typedesc) =
+  when futuresSupported and holdsLocalContainers(T):
+    {.error: "Clove future environments require shared Thetos containers".}
+
 proc defineFunction*(vm: var Interpreter, name: string, callback: NativeFunction) =
-  ## Bind a Nim closure as a Clove function in this session, replacing any existing binding.
+  ## Bind a Nim proc as a Clove function in this session, replacing any existing binding.
   ## The callback checks its arguments. Its catchable errors become `EvalError` at the call site.
   ## Raise `ValueError` for a nil callback or a name that is not one unqualified symbol.
-  if callback == nil:
-    raise newException(ValueError, "function callback must be non-nil")
-  let symbol = definitionSymbol(name)
-  vm.globals[symbol] = Value(
-    kind: ValueKind.Function,
-    function: initCloveFunction(ClosureData(name: symbol, callback: callback)),
+  let symbol = callbackSymbol(name, callback == nil)
+  vm.bindCallback(
+    ClosureData(
+      name: symbol, environment: storeCallback(callback), callback: callNative
+    )
+  )
+
+proc defineFunction*[T](
+    vm: var Interpreter, name: string, env: sink T, callback: NativeFunctionWithEnv[T]
+) =
+  ## Bind a Nim proc with a typed environment owned by the resulting Clove function.
+  ## A callback can update state through handles such as `AtomRef` in its environment.
+  checkCallbackEnvironment(T)
+  let symbol = callbackSymbol(name, callback == nil)
+  vm.bindCallback(
+    ClosureData(
+      name: symbol,
+      environment: storeCallback(NativeBinding[T]((env: env, callback: callback))),
+      callback: callNativeWithEnv[T],
+    )
   )
 
 proc defineThreadSafeFunction*(
     vm: var Interpreter, name: string, callback: ThreadSafeFunction
 ) =
-  ## Bind a Nim closure that may run concurrently on future workers.
+  ## Bind a Nim proc that may run concurrently on future workers.
   ## The caller provides synchronization for any mutable state the callback shares.
-  if callback == nil:
-    raise newException(ValueError, "function callback must be non-nil")
-  let symbol = definitionSymbol(name)
-  vm.globals[symbol] = Value(
-    kind: ValueKind.Function,
-    function: initCloveFunction(ClosureData(name: symbol, threadSafeCallback: callback)),
+  let symbol = callbackSymbol(name, callback == nil)
+  vm.bindCallback(
+    ClosureData(
+      name: symbol,
+      environment: storeCallback(callback),
+      threadSafeCallback: callThreadSafe,
+    )
+  )
+
+proc defineThreadSafeFunction*[T](
+    vm: var Interpreter,
+    name: string,
+    env: sink T,
+    callback: ThreadSafeFunctionWithEnv[T],
+) =
+  ## Bind a Nim proc with a typed environment for use on future workers.
+  ## Synchronize access to any shared mutable state in the environment.
+  checkCallbackEnvironment(T)
+  let symbol = callbackSymbol(name, callback == nil)
+  vm.bindCallback(
+    ClosureData(
+      name: symbol,
+      environment: storeCallback(ThreadSafeBinding[T]((env: env, callback: callback))),
+      threadSafeCallback: callThreadSafeWithEnv[T],
+    )
   )
 
 proc eval*(vm: var Interpreter, form: Form, sourceName = "<input>"): Value =
