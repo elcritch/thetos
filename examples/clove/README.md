@@ -9,7 +9,7 @@ use `ImmStr`. Updating a nested collection lets a program keep both versions.
 From the repository root, run the bundled [sharing.clj](sharing.clj).
 
 ```console
-$ nim r --hints:off examples/clove/clove.nim examples/clove/sharing.clj
+$ nim r --hints:off src/thetos/clove/clove.nim examples/clove/sharing.clj
 [[1 2] [1 2 3]]
 ```
 
