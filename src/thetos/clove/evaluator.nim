@@ -88,8 +88,6 @@ proc run(vm: var Interpreter, code: FunctionCode): Value =
   var frame = Frame(code: code)
 
   while true:
-    when not defined(cloveSwitchDispatch):
-      {.computedGoto.}
     let pc = frame.pc
     let instruction = frame.code.instructions[pc]
     let operand = instruction.operand

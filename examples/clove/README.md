@@ -76,8 +76,7 @@ numbered slots, and closures share compiled function bodies and retain their own
 captured values. The VM uses Thetos vectors for compiled constants, source
 positions, and captures. The instruction stream and working stacks use
 contiguous buffers, so builtins can borrow their arguments as an open array.
-The VM uses Nim's computed-goto dispatch on supported C compilers. Build with
-`-d:cloveSwitchDispatch` to select ordinary `case` dispatch.
+The VM dispatches opcodes with a Nim `case` statement.
 
 ## Read source forms
 
