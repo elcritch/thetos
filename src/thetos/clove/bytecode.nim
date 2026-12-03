@@ -16,6 +16,7 @@ type
   Opcode* = enum
     opConstant
     opLoadLocal
+    opLoadSelf
     opStoreLocal
     opLoadCapture
     opLoadGlobal
@@ -39,6 +40,7 @@ type
 
   SlotKind* {.pure.} = enum
     Local
+    Self
     Capture
 
   Slot* = object

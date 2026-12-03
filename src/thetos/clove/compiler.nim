@@ -2,7 +2,7 @@
 
 import std/options
 import ../[box, immvec]
-import ./[bytecode, values]
+import ./[builtins, bytecode, values]
 
 type Compiler = object
   code: FunctionCode
@@ -27,6 +27,25 @@ proc emitConstant(
 proc emitText(c: var Compiler, opcode: Opcode, at: SourcePosition, text: ImmStr) =
   c.emitConstant(at, Value(kind: ValueKind.String, text: text), opcode)
 
+const globalBuiltinNames = @builtinNames & "deref"
+
+proc emitGlobal(c: var Compiler, at: SourcePosition, name: ImmStr) =
+  const prefix = "clojure.core/"
+  let qualified = name.startsWith(prefix)
+  let builtin =
+    if qualified:
+      name[prefix.len .. ^1]
+    else:
+      name
+  for candidate in globalBuiltinNames:
+    if builtin == candidate:
+      # Qualified builtin names cannot be defined in a session. Unqualified
+      # names keep the runtime global lookup before falling back to the builtin.
+      let opcode = if qualified: opConstant else: opLoadGlobal
+      c.emitConstant(at, Value(kind: ValueKind.Builtin, text: builtin), opcode)
+      return
+  c.emitText(opLoadGlobal, at, name)
+
 proc emitError(c: var Compiler, at: SourcePosition, message: string) =
   # A form can be skipped by an if or kept in a function that is never called.
   c.emitText(opError, at, message.toImmStr())
@@ -40,6 +59,8 @@ proc findSlot(c: var Compiler, name: ImmStr): Option[Slot] =
   let local = c.locals.get(name)
   if local.isSome:
     return some(Slot(kind: SlotKind.Local, index: local.get()))
+  if c.code.name.len > 0 and c.code.name == name:
+    return some(Slot(kind: SlotKind.Self))
   let capture = c.captures.get(name)
   if capture.isSome:
     return some(Slot(kind: SlotKind.Capture, index: capture.get()))
@@ -106,8 +127,6 @@ proc compileFunction(c: var Compiler, call: Form, paramIndex: int, name: ImmStr)
     ),
     parent: addr c,
   )
-  if name.len > 0:
-    discard child.addLocal(name)
   var seen: TrieSet[ImmStr]
   for param in params.elements:
     if not validBinding(param):
@@ -240,10 +259,14 @@ proc compileForm(c: var Compiler, form: Form, quoted = false) =
       let slot = c.findSlot(form.text)
       if slot.isSome:
         let binding = slot.get()
-        let opcode = if binding.kind == SlotKind.Local: opLoadLocal else: opLoadCapture
+        let opcode =
+          case binding.kind
+          of SlotKind.Local: opLoadLocal
+          of SlotKind.Self: opLoadSelf
+          of SlotKind.Capture: opLoadCapture
         c.emit(opcode, at, binding.index)
       else:
-        c.emitText(opLoadGlobal, at, form.text)
+        c.emitGlobal(at, form.text)
   of FormKind.List, FormKind.Vector:
     if form.kind == FormKind.List and not quoted and form.elements.len > 0:
       c.compileCall(form)

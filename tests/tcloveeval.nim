@@ -136,6 +136,31 @@ suite "Clove evaluator":
     check vm.eval("(def combine -) (apply-combine 5)").integer == 2
     check vm.eval("(list)").kind == ValueKind.List
 
+  test "builtin fallback respects redefinitions and resolves before call arguments":
+    var vm: Interpreter
+    discard vm.eval("(defn combine [x y] (+ x y))")
+    check vm.eval("(combine 5 2)").integer == 7
+    check vm.eval("(combine (do (def + -) 5) 2)").integer == 3
+    check vm.eval("(def + clojure.core/+) (+ (do (def + -) 5) 2)").integer == 7
+    check vm.eval("(combine 5 2)").integer == 3
+    check vm.eval("(def + nil) +").kind == ValueKind.Nil
+    check vm.eval("(clojure.core/+ 5 2)").integer == 7
+
+  test "a named function can escape through a nested closure and be shadowed":
+    var vm: Interpreter
+    let value = vm.eval(
+      """
+      (defn outer [] (fn [] (fn [] outer)))
+      (def original outer)
+      (def read-back ((outer)))
+      (def outer nil)
+      [(= (read-back) original)
+       ((fn self [self] self) 7)
+       ((fn self [] (let [self 9] self)))]
+      """
+    )
+    check $value == "[true 7 9]"
+
   test "registered Nim procs retain their typed environment as first-class functions":
     proc defineCounter(vm: var Interpreter) =
       vm.defineFunction(
