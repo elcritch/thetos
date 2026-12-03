@@ -22,6 +22,10 @@ proc toClove*[T: SomeInteger](value: T): Value =
       raise newException(ValueError, "integer is out of range for Clove")
   Value(kind: ValueKind.Integer, integer: int64(value))
 
+proc toClove*(value: float64): Value =
+  ## Wrap a Clove double-precision number.
+  Value(kind: ValueKind.Float, floating: value)
+
 proc toClove*[T](items: TrieVec[T]): Value
 proc toClove*[K, V](items: TrieMap[K, V]): Value
 proc toClove*[T](items: TrieSet[T]): Value
@@ -89,6 +93,16 @@ proc fromClove*[T: SomeInteger](value: Value, target: typedesc[T]): T =
   if not fits:
     raise newException(ValueError, "integer is out of range for " & $T)
   T(number)
+
+proc fromClove*(value: Value, target: typedesc[float64]): float64 =
+  ## Return a Clove float or promote a Clove integer to double precision.
+  case value.kind
+  of ValueKind.Float:
+    value.floating
+  of ValueKind.Integer:
+    float64(value.integer)
+  else:
+    value.wrongKind("a number")
 
 proc fromClove*[T](value: Value, target: typedesc[TrieVec[T]]): TrieVec[T]
 proc fromClove*[K, V](value: Value, target: typedesc[TrieMap[K, V]]): TrieMap[K, V]

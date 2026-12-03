@@ -1,4 +1,4 @@
-import std/[strutils, unittest]
+import std/[math, strutils, unittest]
 import thetos/clove/reader
 from thetos/private/runtime import liveAllocations
 
@@ -33,8 +33,21 @@ suite "Clove reader":
     checkError(" 9223372036854775808", "out of int64 range", 1, 1, 2)
     checkError("-9223372036854775809", "out of int64 range", 0, 1, 1)
     checkError("12abc", "invalid decimal integer", 0, 1, 1)
-    checkError("+1.5", "invalid decimal integer", 0, 1, 1)
     checkError("-1_000", "invalid decimal integer", 0, 1, 1)
+
+  test "reads decimal floats, exponents, and symbolic IEEE values":
+    let forms = readForms("+1.5 -.25 .0 2. 1e3 -2.5e-2 ##Inf ##-Inf ##NaN")
+    let numbers = [1.5, -0.25, 0.0, 2.0, 1000.0, -0.025, Inf, NegInf]
+    check forms.len == numbers.len + 1
+    for i, number in numbers:
+      check forms[i].kind == FormKind.Float
+      check forms[i].floating == number
+    check forms[^1].kind == FormKind.Float
+    check forms[^1].floating.isNaN
+    for source in ["1e", "1e+", "1.0x", "1.2.3", "1e0_1"]:
+      checkError(source, "invalid decimal float", 0, 1, 1)
+    checkError("1e99999999999999", "float exponent out of range", 0, 1, 1)
+    checkError("##Unknown", "invalid symbolic float", 0, 1, 1)
 
   test "reads symbols and namespaced keywords":
     let forms = readForms("clojure.core/assoc :person/name + - / valid? -> item' nil?")

@@ -27,7 +27,8 @@ appends the new hit, and `assoc` returns a map containing the longer vector.
 The final expression looks up `:hits` in each snapshot.
 
 With no arguments, Clove opens a multiline REPL in a terminal. Definitions
-persist across prompts. Use `-e` to evaluate an expression, or pipe a program
+persist across prompts. Press Up and Down to recall earlier input lines in
+the current session. Use `-e` to evaluate an expression, or pipe a program
 on standard input. Each batch run prints the value of its last form.
 
 ```console
@@ -47,7 +48,8 @@ $ nim r --hints:off src/thetos/clove/clove.nim -e '(count #{:a :b})'
 | `list`, `vector`, `hash-map`, `hash-set` | Construct collections from evaluated arguments. |
 | `get`, `contains?`, `count`, `first`, `rest`, `nth` | Look up keys, count members, and access elements. String indices count Unicode code points. |
 | `assoc`, `dissoc`, `conj`, `disj` | Return updated collections. `conj` appends to vectors and prepends to lists. |
-| `+`, `-`, `*`, `quot`, `=`, `<`, `<=`, `>`, `>=`, `not` | Use signed 64-bit integer arithmetic, structural equality, integer comparison, and logical negation. |
+| `+`, `-`, `*`, `/`, `quot` | Calculate with signed 64-bit integers or double-precision floats. `/` returns a float. `quot` divides integers and truncates toward zero. |
+| `=`, `<`, `<=`, `>`, `>=`, `not` | Test structural equality, order numbers, or negate a truth value. |
 | `str`, `println` | Build a string or print a line. |
 
 Maps, keywords, sets, and vectors can be called for lookup. Lists and vectors
@@ -55,6 +57,15 @@ with equal elements compare equal, including when used as keys. Map and set
 literals report duplicate keys or members at their source location. The
 `hash-map` constructor keeps the last value for a key, and `hash-set`
 keeps the first of any equal members.
+
+Clove reads floating-point literals such as `1.5` and `2e-3` as `float64`.
+Mixed arithmetic and ordering promote integers to `float64`. Equality
+distinguishes integer and floating-point values, so `(= 1 1.0)` returns
+`false`. `##Inf`, `##-Inf`, and `##NaN` represent IEEE special values.
+Clove treats all NaNs as equal for value equality and collection lookup.
+Integer overflow follows Nim's overflow-check and panic settings.
+With checks enabled and panics disabled, Clove reports overflow at the
+arithmetic call site.
 
 ## Use from Nim
 
@@ -108,7 +119,7 @@ doAssert samples.len == 2
 ```
 
 The conversions support nested `TrieVec`, `TrieMap`, and `TrieSet`
-collections with `ImmStr`, Nim strings, booleans, integers, or `Value`
+collections with `ImmStr`, Nim strings, booleans, integers, `float64`, or `Value`
 elements. Use a `Value` key type to preserve Clove keywords and symbols
 in a typed map. Clove lists and vectors both convert to `TrieVec`.
 Collections that already store `Value` share their storage, as do

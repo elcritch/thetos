@@ -1,6 +1,6 @@
 ## Runtime values for Clove. Collections can themselves be keys in a map or set.
 
-import std/[algorithm, hashes, strutils]
+import std/[algorithm, hashes, math, strutils]
 import ../[triemap, trieset]
 import ./[bytecode, futures, reader]
 
@@ -30,6 +30,11 @@ proc hash*(value: Value): Hash {.gcsafe.} =
       hash(value.boolean)
     of ValueKind.Integer:
       hash(value.integer)
+    of ValueKind.Float:
+      if value.floating.isNaN:
+        hash(NaN)
+      else:
+        hash(value.floating)
     of ValueKind.String, ValueKind.Symbol, ValueKind.Keyword, ValueKind.Builtin:
       hash(value.text)
     of ValueKind.List, ValueKind.Vector:
@@ -58,6 +63,8 @@ proc `==`*(left, right: Value): bool {.gcsafe.} =
     left.boolean == right.boolean
   of ValueKind.Integer:
     left.integer == right.integer
+  of ValueKind.Float:
+    left.floating == right.floating or (left.floating.isNaN and right.floating.isNaN)
   of ValueKind.String, ValueKind.Symbol, ValueKind.Keyword, ValueKind.Builtin:
     left.text == right.text
   of ValueKind.List, ValueKind.Vector:
@@ -105,6 +112,17 @@ proc `$`*(value: Value): string =
     result = $value.boolean
   of ValueKind.Integer:
     result = $value.integer
+  of ValueKind.Float:
+    result =
+      case value.floating.classify()
+      of fcInf:
+        "##Inf"
+      of fcNegInf:
+        "##-Inf"
+      of fcNan:
+        "##NaN"
+      else:
+        $value.floating
   of ValueKind.String:
     result = quotedString(value.text)
   of ValueKind.Symbol:

@@ -29,23 +29,25 @@ suite "Clove core functions":
     check core("*", minimum, number(1)) == minimum
     check core("*", number(low(int64) div 2), number(2)) == minimum
     check core("*", number(-3), number(-3)) == number(9)
-    for (name, a, b) in [
-      ("+", maximum, number(1)),
-      ("+", minimum, number(-1)),
-      ("-", minimum, number(1)),
-      ("-", maximum, number(-1)),
-      ("*", minimum, number(-1)),
-      ("*", number(-1), minimum),
-      ("*", minimum, number(2)),
-      ("*", number(2), minimum),
-      ("*", number(3037000500), number(3037000500)),
-      ("quot", minimum, number(-1)),
-      ("quot", number(1), number(0)),
-    ]:
+    when compileOption("overflowChecks") and not compileOption("panics"):
+      for (name, a, b) in [
+        ("+", maximum, number(1)),
+        ("+", minimum, number(-1)),
+        ("-", minimum, number(1)),
+        ("-", maximum, number(-1)),
+        ("*", minimum, number(-1)),
+        ("*", number(-1), minimum),
+        ("*", minimum, number(2)),
+        ("*", number(2), minimum),
+        ("*", number(3037000500), number(3037000500)),
+        ("quot", minimum, number(-1)),
+      ]:
+        expect ValueError:
+          discard core(name, a, b)
       expect ValueError:
-        discard core(name, a, b)
+        discard core("-", minimum)
     expect ValueError:
-      discard core("-", minimum)
+      discard core("quot", number(1), number(0))
 
   test "comparisons accept chains and not uses Clove truth values":
     check core("<", number(-1), number(0), number(2)).boolean

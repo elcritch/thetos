@@ -227,6 +227,8 @@ proc compileForm(c: var Compiler, form: Form, quoted = false) =
     c.emitConstant(at, Value(kind: ValueKind.Bool, boolean: form.boolean))
   of FormKind.Integer:
     c.emitConstant(at, Value(kind: ValueKind.Integer, integer: form.integer))
+  of FormKind.Float:
+    c.emitConstant(at, Value(kind: ValueKind.Float, floating: form.floating))
   of FormKind.String:
     c.emitConstant(at, Value(kind: ValueKind.String, text: form.text))
   of FormKind.Keyword:

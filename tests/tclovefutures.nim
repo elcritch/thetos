@@ -136,6 +136,20 @@ when compileOption("threads") and
           check error != prior
           prior = error
 
+    when compileOption("overflowChecks") and not compileOption("panics"):
+      test "Nim overflow in a worker reports the Clove source location":
+        var vm: Interpreter
+        discard
+          vm.eval("(def failed (future\n  (+ 9223372036854775807 1)))", "worker.clj")
+        try:
+          discard vm.eval("(deref failed)", "caller.clj")
+          check false
+        except EvalError as error:
+          check error.sourceName == "worker.clj"
+          check error.position.line == 2
+          check error.position.column == 3
+          check error.msg.contains("+ integer overflow")
+
     test "concurrent dereferences share one result and keep the future's identity":
       let permitted = newAtomRef(false)
       let calls = newAtomRef(0)

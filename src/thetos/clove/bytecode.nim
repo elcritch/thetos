@@ -59,6 +59,7 @@ type
     Nil
     Bool
     Integer
+    Float
     String
     Symbol
     Keyword
@@ -78,6 +79,8 @@ type
       boolean*: bool
     of ValueKind.Integer:
       integer*: int64
+    of ValueKind.Float:
+      floating*: float64
     of ValueKind.String, ValueKind.Symbol, ValueKind.Keyword, ValueKind.Builtin:
       text*: ImmStr
     of ValueKind.List, ValueKind.Vector:

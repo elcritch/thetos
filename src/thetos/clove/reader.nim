@@ -19,6 +19,7 @@ type
     Nil
     Bool
     Integer
+    Float
     String
     Symbol
     Keyword
@@ -36,6 +37,8 @@ type
       boolean*: bool
     of FormKind.Integer:
       integer*: int64
+    of FormKind.Float:
+      floating*: float64
     of FormKind.String, FormKind.Symbol, FormKind.Keyword:
       text*: ImmStr ## Decoded string or name. Keyword names omit the leading colon.
     of FormKind.List, FormKind.Vector, FormKind.Set:
@@ -187,12 +190,48 @@ proc readString(r: var Reader, start: SourcePosition): Form =
       value.add(ch)
   r.fail(start, "unterminated string", incomplete = true)
 
+proc readNumber(r: Reader, span: SourceSpan, token: string): Form =
+  let digitsStart = ord(token[0] in {'+', '-'})
+  var stop = digitsStart + skipWhile(token, Digits, digitsStart)
+  if stop == token.len:
+    var number: BiggestInt
+    try:
+      discard parseutils.parseBiggestInt(token, number)
+    except ValueError:
+      r.fail(span.start, "integer out of int64 range '" & token & "'")
+    return Form(kind: FormKind.Integer, span: span, integer: number)
+  if token[stop] notin {'.', 'e', 'E'}:
+    r.fail(span.start, "invalid decimal integer '" & token & "'")
+
+  if token[stop] == '.':
+    inc stop
+    stop += skipWhile(token, Digits, stop)
+  if stop < token.len and token[stop] in {'e', 'E'}:
+    inc stop
+    if stop < token.len and token[stop] in {'+', '-'}:
+      inc stop
+    let exponentStart = stop
+    stop += skipWhile(token, Digits, stop)
+    if stop == exponentStart:
+      r.fail(span.start, "invalid decimal float '" & token & "'")
+    # Nim's parser accumulates the exponent in a native int.
+    if stop - exponentStart - skipWhile(token, {'0'}, exponentStart) > 9:
+      r.fail(span.start, "float exponent out of range '" & token & "'")
+
+  var number: float64
+  if stop != token.len or parseutils.parseFloat(token, number) != token.len:
+    r.fail(span.start, "invalid decimal float '" & token & "'")
+  Form(kind: FormKind.Float, span: span, floating: number)
+
 proc readToken(r: var Reader, start: SourcePosition): Form =
   let first = r.peek()
+  let numberStart = start.offset + ord(first in {'+', '-'})
   let numeric =
-    first in Digits or (
-      first in {'+', '-'} and start.offset + 1 < r.input.len and
-      r.input[start.offset + 1] in Digits
+    numberStart < r.input.len and (
+      r.input[numberStart] in Digits or (
+        r.input[numberStart] == '.' and numberStart + 1 < r.input.len and
+        r.input[numberStart + 1] in Digits
+      )
     )
   let endChars =
     if numeric:
@@ -204,22 +243,25 @@ proc readToken(r: var Reader, start: SourcePosition): Form =
   let span = SourceSpan(start: start, stop: r.position)
 
   if numeric:
-    let digitsStart = if first in {'+', '-'}: 1 else: 0
-    if skipWhile(token, Digits, digitsStart) != token.len - digitsStart:
-      r.fail(start, "invalid decimal integer '" & token & "'")
-    var number: BiggestInt
-    try:
-      discard parseutils.parseBiggestInt(token, number)
-    except ValueError:
-      r.fail(start, "integer out of int64 range '" & token & "'")
-    return Form(kind: FormKind.Integer, span: span, integer: number)
+    return r.readNumber(span, token)
 
   case token
   of "nil":
     result = Form(kind: FormKind.Nil, span: span)
   of "true", "false":
     result = Form(kind: FormKind.Bool, span: span, boolean: token == "true")
+  of "##Inf", "##-Inf", "##NaN":
+    let number =
+      if token == "##Inf":
+        Inf
+      elif token == "##-Inf":
+        NegInf
+      else:
+        NaN
+    result = Form(kind: FormKind.Float, span: span, floating: number)
   else:
+    if first == '#':
+      r.fail(start, "invalid symbolic float '" & token & "'")
     if first == ':':
       if token.len == 1:
         r.fail(start, "expected a keyword name after ':'")
@@ -287,10 +329,12 @@ proc readForm(r: var Reader): Form =
     result = r.readCollection(start, "{", '}', FormKind.Map)
   of '#':
     let next = start.offset + 1
+    if next < r.input.len and r.input[next] == '#':
+      return r.readToken(start)
     if next == r.input.len or r.input[next] != '{':
       r.fail(
         start,
-        "unsupported reader dispatch, expected '#{'",
+        "unsupported reader dispatch, expected '#{' or '##'",
         incomplete = next == r.input.len,
       )
     result = r.readCollection(start, "#{", '}', FormKind.Set)

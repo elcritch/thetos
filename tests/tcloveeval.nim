@@ -35,6 +35,33 @@ suite "Clove evaluator":
     expect EvalError:
       discard other.eval(form)
 
+  test "floats support mixed arithmetic, ordering and float64 interop":
+    var vm: Interpreter
+    vm.defineValue("fraction", 0.25)
+    check $vm.eval(
+      "[(+ 2 fraction) (- 3.5 2) (- fraction) (* 2 fraction) (/ 3 2) (/ 4)]"
+    ) == "[2.25 1.5 -0.25 0.5 1.5 0.25]"
+    check $vm.eval("[(< 0 0.25 1) (>= 1.0 1) (= 1.0 1) (= 1.0 1e0)]") ==
+      "[true true false true]"
+    check vm.eval("'1e-2").fromClove(float64) == 0.01
+    check vm.eval("42").fromClove(float64) == 42.0
+    let numbers = toTrieVec([1.5, 1.0000000000000002])
+    let value = toClove(numbers)
+    check vm.eval($value).fromClove(TrieVec[float64]) == numbers
+    expect EvalError:
+      discard vm.eval("(quot 3.0 2)")
+    expect EvalError:
+      discard vm.eval("(+ 1.0 :missing)")
+    expect ValueError:
+      discard vm.eval("1.0").fromClove(int64)
+
+  test "floating values round trip and act as map keys and set members":
+    var vm: Interpreter
+    check $vm.eval("[(/ 1.0 0.0) (/ -1.0 0.0) (/ 0.0 0.0)]") == "[##Inf ##-Inf ##NaN]"
+    check $vm.eval("[(get {-0.0 :zero} 0.0) (get {##NaN :nan} (/ 0.0 0.0))]") ==
+      "[:zero :nan]"
+    check $vm.eval("[(contains? #{2.5} 2.5) (contains? #{1.0} 1)]") == "[true false]"
+
   test "let sees earlier bindings and a closure retains its lexical snapshot":
     var vm: Interpreter
     discard vm.eval("(def x 100)")

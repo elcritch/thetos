@@ -1,12 +1,12 @@
 ## Core functions available in a Clove evaluation.
 
-import std/[options, unicode]
-import ./values
+import std/[options, sequtils, unicode]
+import ./[conversions, values]
 
 const builtinNames* = [
-  "+", "-", "*", "quot", "=", "<", "<=", ">", ">=", "not", "list", "vector", "hash-map",
-  "hash-set", "get", "contains?", "assoc", "dissoc", "disj", "conj", "count", "first",
-  "rest", "nth", "str", "println",
+  "+", "-", "*", "/", "quot", "=", "<", "<=", ">", ">=", "not", "list", "vector",
+  "hash-map", "hash-set", "get", "contains?", "assoc", "dissoc", "disj", "conj",
+  "count", "first", "rest", "nth", "str", "println",
 ]
 
 type BuiltinName = string | cstring
@@ -32,24 +32,27 @@ proc asInteger(value: Value, name: BuiltinName): int64 =
 proc overflow(name: BuiltinName) {.noreturn.} =
   raise newException(ValueError, $name & " integer overflow")
 
-proc add(a, b: int64): int64 =
-  if (b > 0 and a > high(int64) - b) or (b < 0 and a < low(int64) - b):
-    overflow("+")
-  a + b
+proc arithmetic[T: int64 | float64](op: static[string], args: openArray[Value]): T =
+  template number(arg: Value): T =
+    when T is float64:
+      fromClove(arg, float64)
+    else:
+      arg.asInteger(op)
 
-proc subtract(a, b: int64): int64 =
-  if (b > 0 and a < low(int64) + b) or (b < 0 and a > high(int64) + b):
-    overflow("-")
-  a - b
-
-proc multiply(a, b: int64): int64 =
-  if a > 0:
-    if b > high(int64) div a or b < low(int64) div a:
-      overflow("*")
-  elif a < 0:
-    if (b > 0 and a < low(int64) div b) or (b < 0 and a < high(int64) div b):
-      overflow("*")
-  a * b
+  when op == "-":
+    result = number(args[0])
+    if args.len == 1:
+      return -result
+    for i in 1 ..< args.len:
+      result -= number(args[i])
+  else:
+    when op == "*":
+      result = T(1)
+    for arg in args:
+      when op == "+":
+        result += number(arg)
+      else:
+        result *= number(arg)
 
 proc compare(name: BuiltinName, args: openArray[Value]): bool =
   checkArity(name, args.len, 1, high(int))
@@ -58,20 +61,28 @@ proc compare(name: BuiltinName, args: openArray[Value]): bool =
       if args[i - 1] != args[i]:
         return false
   else:
-    var previous = args[0].asInteger(name)
+    template ordered(a, b: untyped): bool =
+      case name
+      of "<":
+        a < b
+      of "<=":
+        a <= b
+      of ">":
+        a > b
+      else:
+        a >= b
+
+    var previous = args[0]
+    if previous.kind notin {ValueKind.Integer, ValueKind.Float}:
+      discard fromClove(previous, float64)
     for i in 1 ..< args.len:
-      let current = args[i].asInteger(name)
-      let ordered =
-        case name
-        of "<":
-          previous < current
-        of "<=":
-          previous <= current
-        of ">":
-          previous > current
+      let current = args[i]
+      let inOrder =
+        if previous.kind == ValueKind.Float or current.kind == ValueKind.Float:
+          ordered(fromClove(previous, float64), fromClove(current, float64))
         else:
-          previous >= current
-      if not ordered:
+          ordered(previous.asInteger(name), current.asInteger(name))
+      if not inOrder:
         return false
       previous = current
   true
@@ -238,34 +249,42 @@ proc callBuiltin*(name: BuiltinName, args: openArray[Value]): Value =
   template arity(minimum, maximum: int) =
     checkArity(name, args.len, minimum, maximum)
 
+  template checkedInteger(expression: untyped): Value =
+    try:
+      toClove(expression)
+    except OverflowDefect:
+      overflow(name)
+
+  template numericResult(op: static[string]): Value =
+    if args.anyIt(it.kind == ValueKind.Float):
+      toClove(arithmetic[float64](op, args))
+    else:
+      checkedInteger(arithmetic[int64](op, args))
+
   case name
   of "+":
-    var number = 0'i64
-    for arg in args:
-      number = add(number, arg.asInteger(name))
-    result = Value(kind: ValueKind.Integer, integer: number)
+    result = numericResult("+")
   of "-":
     arity(1, high(int))
-    var number = args[0].asInteger(name)
-    if args.len == 1:
-      number = subtract(0, number)
-    for i in 1 ..< args.len:
-      number = subtract(number, args[i].asInteger(name))
-    result = Value(kind: ValueKind.Integer, integer: number)
+    result = numericResult("-")
   of "*":
-    var number = 1'i64
-    for arg in args:
-      number = multiply(number, arg.asInteger(name))
-    result = Value(kind: ValueKind.Integer, integer: number)
+    result = numericResult("*")
+  of "/":
+    arity(1, high(int))
+    var number = fromClove(args[0], float64)
+    if args.len == 1:
+      number = 1.0 / number
+    else:
+      for i in 1 ..< args.len:
+        number /= fromClove(args[i], float64)
+    result = toClove(number)
   of "quot":
     arity(2, 2)
     let a = args[0].asInteger(name)
     let b = args[1].asInteger(name)
     if b == 0:
       raise newException(ValueError, "quot division by zero")
-    if a == low(int64) and b == -1:
-      overflow(name)
-    result = Value(kind: ValueKind.Integer, integer: a div b)
+    result = checkedInteger(a div b)
   of "=", "<", "<=", ">", ">=":
     result = Value(kind: ValueKind.Bool, boolean: compare(name, args))
   of "not":

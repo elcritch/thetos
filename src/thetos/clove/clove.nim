@@ -1,5 +1,6 @@
 ## Run Clove from a terminal or import its interpreter into a Nim program.
 
+import std/[rdstdin, terminal]
 import ./evaluator
 export evaluator
 
@@ -10,12 +11,19 @@ With no arguments, Clove opens a prompt in a terminal or evaluates piped input."
 
 proc repl(vm: var Interpreter): int =
   const sourceName = "<repl>"
+  let useTerminal = stdin.isatty() and stdout.isatty()
   var source, incomplete, line: string
   var consumed = 0
   while true:
-    stdout.write(if incomplete.len == 0: "clove=> " else: "    ... ")
-    stdout.flushFile()
-    if not stdin.readLine(line):
+    let prompt = if incomplete.len == 0: "clove=> " else: "    ... "
+    let read =
+      if useTerminal:
+        readLineFromStdin(prompt, line)
+      else:
+        stdout.write(prompt)
+        stdout.flushFile()
+        stdin.readLine(line)
+    if not read:
       stdout.writeLine("")
       if incomplete.len > 0:
         stderr.writeLine(incomplete)
@@ -69,6 +77,6 @@ proc runClove*(args: openArray[string], interactive: bool): int =
     return 1
 
 when isMainModule:
-  import std/[os, terminal]
+  import std/os
 
   quit(runClove(commandLineParams(), stdin.isatty()))
