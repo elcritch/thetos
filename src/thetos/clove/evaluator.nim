@@ -46,23 +46,6 @@ proc checkArity(
         $minimum & " or " & $maximum
     code.fail(pc, name & " expects " & expected & " argument(s), got " & $actual)
 
-const evaluatorBuiltins = @builtinNames & "deref"
-
-proc resolve(vm: Interpreter, name: ImmStr, code: FunctionCode, pc: int): Value =
-  let global = vm.globals.get(name)
-  if global.isSome:
-    return global.get()
-  const prefix = "clojure.core/"
-  let builtin =
-    if name.startsWith(prefix):
-      name[prefix.len .. ^1]
-    else:
-      name
-  for candidate in evaluatorBuiltins:
-    if builtin == candidate:
-      return Value(kind: ValueKind.Builtin, text: builtin)
-  code.fail(pc, "unbound symbol '" & $name & "'")
-
 const futuresUnavailable =
   "Clove futures require --threads:on and one of --mm:arc, --mm:orc, or --mm:atomicArc"
 
@@ -174,13 +157,21 @@ proc run(
       stack.add(body.constants[operand])
     of opLoadLocal:
       stack.add(locals[frame.localBase + operand])
+    of opLoadSelf:
+      stack.add(Value(kind: ValueKind.Function, function: frame.closure))
     of opStoreLocal:
       locals[frame.localBase + operand] = stack.pop()
     of opLoadCapture:
       stack.add(frame.closure[].captures[operand])
     of opLoadGlobal:
-      let name = body.constants[operand].text
-      stack.add(vm.resolve(name, body[], pc))
+      let symbol {.cursor.} = body.constants[operand]
+      if symbol.kind == ValueKind.Builtin:
+        stack.add(vm.globals.getOrDefault(symbol.text, symbol))
+      else:
+        let global = vm.globals.get(symbol.text)
+        if global.isNone:
+          body[].fail(pc, "unbound symbol '" & $symbol.text & "'")
+        stack.add(global.get())
     of opStoreGlobal:
       vm.globals[body.constants[operand].text] = stack[^1]
     of opClosure:
@@ -190,6 +181,8 @@ proc run(
         case slot.kind
         of SlotKind.Local:
           closure.captures.add(locals[frame.localBase + slot.index])
+        of SlotKind.Self:
+          closure.captures.add(Value(kind: ValueKind.Function, function: frame.closure))
         of SlotKind.Capture:
           closure.captures.add(frame.closure[].captures[slot.index])
       stack.add(
@@ -204,7 +197,7 @@ proc run(
         frame.pc = operand
     of opCall:
       let base = stack.high - operand
-      # Retain the closure or produce the result before consuming the callee.
+      # Transfer a Clove closure to its frame before removing the operand.
       let callee {.cursor.} = stack[base]
       if callee.kind == ValueKind.Function and not callee.function.isEmpty and
           not callee.function[].code.isEmpty:
@@ -218,14 +211,12 @@ proc run(
               $fn.name
           body[].checkArity(pc, label, operand, prototype.arity, prototype.arity)
         callers.add(move(frame))
-        frame = Frame(body: prototype, closure: callee.function, localBase: locals.len)
+        frame = Frame(
+          body: prototype, closure: move(stack[base].function), localBase: locals.len
+        )
         locals.setLen(frame.localBase + prototype.localCount)
-        var argSlot = frame.localBase
-        if prototype.name.len > 0:
-          locals[argSlot] = callee
-          inc argSlot
         for i in 0 ..< operand:
-          locals[argSlot + i] = move(stack[base + 1 + i])
+          locals[frame.localBase + i] = move(stack[base + 1 + i])
         stack.setLen(base)
       else:
         let value =
