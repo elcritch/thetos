@@ -19,7 +19,7 @@ proc truthy*(value: Value): bool =
   ## Only nil and false are false in a conditional.
   value.kind != ValueKind.Nil and (value.kind != ValueKind.Bool or value.boolean)
 
-proc hash*(value: Value): Hash {.gcsafe.} =
+proc hash*(value: Value): Hash {.gcsafe, raises: [].} =
   ## Lists and vectors share a hash when their elements compare equal.
   let tag = if value.kind == ValueKind.Vector: ValueKind.List else: value.kind
   let payload =
@@ -41,6 +41,8 @@ proc hash*(value: Value): Hash {.gcsafe.} =
       hash(value.elements)
     of ValueKind.Map:
       hash(value.entries)
+    of ValueKind.Record:
+      hash(value.recordType) !& hash(value.entries)
     of ValueKind.Set:
       hash(value.members)
     of ValueKind.Function:
@@ -49,7 +51,7 @@ proc hash*(value: Value): Hash {.gcsafe.} =
       hash(value.future)
   !$(hash(tag) !& payload)
 
-proc `==`*(left, right: Value): bool {.gcsafe.} =
+proc `==`*(left, right: Value): bool {.gcsafe, raises: [].} =
   ## Sequential values compare element by element. Each closure has its own identity.
   if left.kind != right.kind:
     const sequences = {ValueKind.List, ValueKind.Vector}
@@ -71,37 +73,14 @@ proc `==`*(left, right: Value): bool {.gcsafe.} =
     left.elements == right.elements
   of ValueKind.Map:
     left.entries == right.entries
+  of ValueKind.Record:
+    left.recordType == right.recordType and left.entries == right.entries
   of ValueKind.Set:
     left.members == right.members
   of ValueKind.Function:
     left.function == right.function
   of ValueKind.Future:
     left.future == right.future
-
-proc quotedString(text: ImmStr): string =
-  result.add('"')
-  for ch in text:
-    case ch
-    of '"':
-      result.add("\\\"")
-    of '\\':
-      result.add("\\\\")
-    of '\b':
-      result.add("\\b")
-    of '\f':
-      result.add("\\f")
-    of '\n':
-      result.add("\\n")
-    of '\r':
-      result.add("\\r")
-    of '\t':
-      result.add("\\t")
-    else:
-      if ch < ' ' or ch == '\x7f':
-        result.add("\\u" & toHex(ord(ch), 4))
-      else:
-        result.add(ch)
-  result.add('"')
 
 proc `$`*(value: Value): string =
   ## Print data in reader syntax. Sort maps and sets for reproducible output.
@@ -124,7 +103,7 @@ proc `$`*(value: Value): string =
       else:
         $value.floating
   of ValueKind.String:
-    result = quotedString(value.text)
+    result = quoteString(value.text)
   of ValueKind.Symbol:
     result = $value.text
   of ValueKind.Keyword:
@@ -145,10 +124,14 @@ proc `$`*(value: Value): string =
         result.add(' ')
       result.add($item)
     result.add(if value.kind == ValueKind.List: ')' else: ']')
-  of ValueKind.Map, ValueKind.Set:
+  of ValueKind.Map, ValueKind.Record, ValueKind.Set:
     var parts: seq[string]
-    if value.kind == ValueKind.Map:
-      result = "{"
+    if value.kind in {ValueKind.Map, ValueKind.Record}:
+      result =
+        if value.kind == ValueKind.Record:
+          "#" & $value.recordType & "{"
+        else:
+          "{"
       for key, entry in value.entries:
         parts.add($key & " " & $entry)
     else:

@@ -6,7 +6,8 @@ import ./[conversions, values]
 const builtinNames* = [
   "+", "-", "*", "/", "quot", "=", "<", "<=", ">", ">=", "not", "list", "vector",
   "hash-map", "hash-set", "get", "contains?", "assoc", "dissoc", "disj", "conj",
-  "count", "first", "rest", "nth", "str", "println",
+  "count", "first", "rest", "nth", "str", "println", "rem", "name", "get-in",
+  "assoc-in", "record", "record-type",
 ]
 
 type BuiltinName = string | cstring
@@ -95,7 +96,7 @@ proc count(value: Value): int =
     value.text.runeLen
   of ValueKind.List, ValueKind.Vector:
     value.elements.len
-  of ValueKind.Map:
+  of ValueKind.Map, ValueKind.Record:
     value.entries.len
   of ValueKind.Set:
     value.members.len
@@ -109,7 +110,7 @@ iterator sequence(value: Value): Value =
   of ValueKind.List, ValueKind.Vector:
     for item in value.elements:
       yield item
-  of ValueKind.Map:
+  of ValueKind.Map, ValueKind.Record:
     for key, item in value.entries:
       yield Value(kind: ValueKind.Vector, elements: toTrieVec([key, item]))
   of ValueKind.Set:
@@ -141,12 +142,14 @@ proc indexed(collection: Value, index: int64): Option[Value] =
 proc lookup*(collection, key, fallback: Value): Value =
   ## Look up a key, a set member, or a zero-based vector or string index.
   case collection.kind
-  of ValueKind.Map:
+  of ValueKind.Map, ValueKind.Record:
     return collection.entries.getOrDefault(key, fallback)
   of ValueKind.Set:
     if key in collection.members:
       # Equal nested sequences can have different concrete representations.
-      if key.kind in {ValueKind.List, ValueKind.Vector, ValueKind.Map, ValueKind.Set}:
+      if key.kind in {
+        ValueKind.List, ValueKind.Vector, ValueKind.Map, ValueKind.Record, ValueKind.Set
+      }:
         for member in collection.members:
           if member == key:
             return member
@@ -160,7 +163,7 @@ proc lookup*(collection, key, fallback: Value): Value =
 
 proc hasKey(collection, key: Value): bool =
   case collection.kind
-  of ValueKind.Map:
+  of ValueKind.Map, ValueKind.Record:
     key in collection.entries
   of ValueKind.Set:
     key in collection.members
@@ -170,7 +173,9 @@ proc hasKey(collection, key: Value): bool =
   of ValueKind.Nil:
     false
   else:
-    raise newException(ValueError, "contains? expected a map, set, vector, or string")
+    raise newException(
+      ValueError, "contains? expected a map, record, set, vector, or string"
+    )
 
 proc associate(collection: Value, pairs: openArray[Value], name: BuiltinName): Value =
   if pairs.len mod 2 != 0:
@@ -182,7 +187,7 @@ proc associate(collection: Value, pairs: openArray[Value], name: BuiltinName): V
     else:
       collection
   case updated.kind
-  of ValueKind.Map:
+  of ValueKind.Map, ValueKind.Record:
     for i in countup(0, pairs.high, 2):
       updated.entries[pairs[i]] = pairs[i + 1]
   of ValueKind.Vector:
@@ -195,7 +200,7 @@ proc associate(collection: Value, pairs: openArray[Value], name: BuiltinName): V
       else:
         updated.elements[int(index)] = pairs[i + 1]
   else:
-    raise newException(ValueError, $name & " expected a map or vector")
+    raise newException(ValueError, $name & " expected a map, record, or vector")
   move(updated)
 
 proc addMapEntry(entries: var TrieMap[Value, Value], entry: Value) =
@@ -229,13 +234,13 @@ proc conj(args: openArray[Value]): Value =
   of ValueKind.Set:
     updated = args[0]
     updated.members.includeMembers(args.toOpenArray(1, args.high))
-  of ValueKind.Map:
+  of ValueKind.Map, ValueKind.Record:
     updated = args[0]
     for i in 1 ..< args.len:
       let item = args[i]
       if item.kind == ValueKind.Vector:
         updated.entries.addMapEntry(item)
-      elif item.kind == ValueKind.Map:
+      elif item.kind in {ValueKind.Map, ValueKind.Record}:
         updated.entries = updated.entries.merge(item.entries)
       else:
         for entry in sequence(item):
@@ -243,6 +248,29 @@ proc conj(args: openArray[Value]): Value =
   else:
     raise newException(ValueError, "conj expected a collection")
   move(updated)
+
+proc keyPath(path: Value, name: BuiltinName): lent TrieVec[Value] =
+  if path.kind notin {ValueKind.List, ValueKind.Vector}:
+    raise newException(ValueError, $name & " expected a vector of keys")
+  path.elements
+
+proc associateIn(
+    collection: Value, path: TrieVec[Value], index: int, item: Value
+): Value =
+  let key = path[index]
+  let nested =
+    if index == path.high:
+      item
+    else:
+      associateIn(lookup(collection, key, Value()), path, index + 1, item)
+  associate(collection, [key, nested], "assoc-in")
+
+proc nameText(value: Value, name: BuiltinName): ImmStr =
+  if value.kind notin {ValueKind.String, ValueKind.Symbol, ValueKind.Keyword}:
+    raise newException(
+      ValueError, $name & " expected a string, symbol, or keyword, got " & $value.kind
+    )
+  value.text
 
 proc callBuiltin*(name: BuiltinName, args: openArray[Value]): Value =
   ## Apply a core function to evaluated arguments. Invalid calls raise ValueError.
@@ -285,6 +313,19 @@ proc callBuiltin*(name: BuiltinName, args: openArray[Value]): Value =
     if b == 0:
       raise newException(ValueError, "quot division by zero")
     result = checkedInteger(a div b)
+  of "rem":
+    arity(2, 2)
+    let a = args[0].asInteger(name)
+    let b = args[1].asInteger(name)
+    if b == 0:
+      raise newException(ValueError, "rem division by zero")
+    # low(int64) rem -1 would trap in C, and the remainder is zero.
+    result = toClove(
+      if b == -1:
+        0'i64
+      else:
+        a mod b
+    )
   of "=", "<", "<=", ">", ">=":
     result = Value(kind: ValueKind.Bool, boolean: compare(name, args))
   of "not":
@@ -320,6 +361,9 @@ proc callBuiltin*(name: BuiltinName, args: openArray[Value]): Value =
     if args[0].kind == ValueKind.Nil:
       return
     var updated = args[0]
+    if name == "dissoc" and updated.kind == ValueKind.Record:
+      # Like a Clojure record, removing a key leaves a plain map.
+      updated = Value(kind: ValueKind.Map, entries: updated.entries)
     if name == "dissoc" and updated.kind == ValueKind.Map:
       for i in 1 ..< args.len:
         updated.entries.del(args[i])
@@ -359,6 +403,36 @@ proc callBuiltin*(name: BuiltinName, args: openArray[Value]): Value =
       result = args[2]
     elif args[0].kind != ValueKind.Nil:
       raise newException(ValueError, "nth index out of bounds: " & $index)
+  of "name":
+    arity(1, 1)
+    result = Value(kind: ValueKind.String, text: nameText(args[0], name))
+  of "get-in":
+    arity(2, 3)
+    result = args[0]
+    for key in keyPath(args[1], name):
+      result = lookup(result, key, Value())
+      if result.kind == ValueKind.Nil:
+        break
+    if result.kind == ValueKind.Nil and args.len == 3:
+      result = args[2]
+  of "assoc-in":
+    arity(3, 3)
+    let path = keyPath(args[1], name)
+    if path.len == 0:
+      raise newException(ValueError, "assoc-in expected at least one key")
+    result = associateIn(args[0], path, 0, args[2])
+  of "record":
+    arity(1, high(int))
+    let typeName = nameText(args[0], name)
+    if typeName.len == 0:
+      raise newException(ValueError, "record expected a type name")
+    result = associate(Value(kind: ValueKind.Map), args.toOpenArray(1, args.high), name)
+    result =
+      Value(kind: ValueKind.Record, entries: result.entries, recordType: typeName)
+  of "record-type":
+    arity(1, 1)
+    if args[0].kind == ValueKind.Record:
+      result = Value(kind: ValueKind.Symbol, text: args[0].recordType)
   of "str", "println":
     var line: string
     for i, arg in args:

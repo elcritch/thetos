@@ -1,6 +1,6 @@
 ## Run Clove bytecode with a value stack and explicit call frames.
 
-import std/options
+import std/[options, strutils]
 import ../[box, immvec]
 import ../private/reftraits
 import ./[builtins, bytecode, compiler, conversions, futures, values]
@@ -18,22 +18,69 @@ type
     sourceName*: string
     position*: SourcePosition
 
+  ThrownError* = object of EvalError
+    ## A value raised by `throw`. A `catch` binds `value` itself.
+    value*: Value
+
   Frame = object
     body: ptr FunctionCode
     closure: CloveFunction
     pc, localBase: int
 
+  Handler = object
+    pc, callerDepth, stackLen: int
+
+proc describeThrown*(value: Value): string =
+  ## Describe a thrown value: its `:msg` string if it has one, otherwise its printed form.
+  if value.kind in {ValueKind.Map, ValueKind.Record}:
+    let message = value.entries.getOrDefault(
+      Value(kind: ValueKind.Keyword, text: "msg".toImmStr()), Value()
+    )
+    if message.kind == ValueKind.String:
+      result =
+        if value.kind == ValueKind.Record:
+          $value.recordType & ": " & $message.text
+        else:
+          $message.text
+      return
+  $value
+
+proc newThrownError*(value: sink Value): ref ThrownError =
+  ## Create an exception that a Clove `catch` receives as `value`.
+  ## A Nim callback can raise it to throw a Clove value.
+  result = newException(ThrownError, describeThrown(value))
+  result.value = value
+
+proc locate(error: ref EvalError, code: FunctionCode, pc: int, message: string) =
+  let at = code.positions[pc]
+  error.sourceName = $code.sourceName
+  error.position = at
+  error.msg = error.sourceName & ":" & $at.line & ":" & $at.column & ": " & message
+
 proc fail(
     code: FunctionCode, pc: int, message: string, cause: ref CatchableError = nil
 ) {.noreturn.} =
-  let at = code.positions[pc]
-  let sourceName = $code.sourceName
-  let error = newException(
-    EvalError, sourceName & ":" & $at.line & ":" & $at.column & ": " & message, cause
-  )
-  error.sourceName = sourceName
-  error.position = at
+  let error = newException(EvalError, message, cause)
+  error.locate(code, pc, message)
   raise error
+
+proc throwValue(code: FunctionCode, pc: int, value: sink Value) {.noreturn.} =
+  let error = newThrownError(value)
+  error.locate(code, pc, error.msg)
+  raise error
+
+proc caughtValue(error: ref EvalError): Value =
+  ## A thrown value, or an `EvalError` record describing a runtime error.
+  if error of ThrownError:
+    return (ref ThrownError)(error).value
+  var message = error.msg
+  let prefix =
+    error.sourceName & ":" & $error.position.line & ":" & $error.position.column & ": "
+  if message.startsWith(prefix):
+    message = message[prefix.len .. ^1]
+  result = Value(kind: ValueKind.Record, recordType: "EvalError".toImmStr())
+  result.entries[Value(kind: ValueKind.Keyword, text: "msg".toImmStr())] =
+    Value(kind: ValueKind.String, text: message.toImmStr())
 
 proc checkArity(
     code: FunctionCode, pc: int, name: string, actual, minimum, maximum: int
@@ -61,10 +108,17 @@ proc deref(
       let failure = outcome.failure
       if failure.located:
         # Reconstruct the exception on the thread that dereferenced the future.
-        let error = newException(EvalError, $failure.message)
+        let error =
+          if failure.thrown:
+            newThrownError(failure.value)
+          else:
+            newException(EvalError, "")
+        error.msg = $failure.message
         error.sourceName = $failure.sourceName
         error.position = failure.position
         raise error
+      if failure.thrown:
+        code.throwValue(pc, failure.value)
       code.fail(pc, $failure.message)
     result = outcome.value
   else:
@@ -89,6 +143,8 @@ proc invoke(
       when not worker:
         if fn.callback != nil:
           return fn.callback(fn.environment.data, args)
+    except ThrownError as error:
+      code.throwValue(pc, error.value)
     except CatchableError as error:
       code.fail(pc, error.msg, error)
     when worker:
@@ -146,118 +202,148 @@ proc run(
   # The root frame borrows from code. Call frames retain the closure that owns their code.
   var frame = Frame(body: addr code[], closure: closure)
 
+  var handlers: seq[Handler]
   while true:
-    let pc = frame.pc
-    let body = frame.body
-    let instruction = body.instructions[pc]
-    let operand = instruction.operand
-    inc frame.pc
-    case instruction.opcode
-    of opConstant:
-      stack.add(body.constants[operand])
-    of opLoadLocal:
-      stack.add(locals[frame.localBase + operand])
-    of opLoadSelf:
-      stack.add(Value(kind: ValueKind.Function, function: frame.closure))
-    of opStoreLocal:
-      locals[frame.localBase + operand] = stack.pop()
-    of opLoadCapture:
-      stack.add(frame.closure[].captures[operand])
-    of opLoadGlobal:
-      let symbol {.cursor.} = body.constants[operand]
-      if symbol.kind == ValueKind.Builtin:
-        stack.add(vm.globals.getOrDefault(symbol.text, symbol))
-      else:
-        let global = vm.globals.get(symbol.text)
-        if global.isNone:
-          body[].fail(pc, "unbound symbol '" & $symbol.text & "'")
-        stack.add(global.get())
-    of opStoreGlobal:
-      vm.globals[body.constants[operand].text] = stack[^1]
-    of opClosure:
-      let prototype {.cursor.} = body.functions[operand]
-      var closure = ClosureData(code: prototype, name: prototype[].name)
-      for slot in prototype[].captures:
-        case slot.kind
-        of SlotKind.Local:
-          closure.captures.add(locals[frame.localBase + slot.index])
-        of SlotKind.Self:
-          closure.captures.add(Value(kind: ValueKind.Function, function: frame.closure))
-        of SlotKind.Capture:
-          closure.captures.add(frame.closure[].captures[slot.index])
-      stack.add(
-        Value(kind: ValueKind.Function, function: initCloveFunction(move(closure)))
-      )
-    of opPop:
-      discard stack.pop()
-    of opJump:
-      frame.pc = operand
-    of opJumpIfFalse:
-      if not stack.pop().truthy():
-        frame.pc = operand
-    of opCall:
-      let base = stack.high - operand
-      # Transfer a Clove closure to its frame before removing the operand.
-      let callee {.cursor.} = stack[base]
-      if callee.kind == ValueKind.Function and not callee.function.isEmpty and
-          not callee.function[].code.isEmpty:
-        let fn = addr callee.function[]
-        let prototype = addr fn.code[]
-        if operand != prototype.arity:
-          let label =
-            if fn.name.len == 0:
-              "fn"
-            else:
-              $fn.name
-          body[].checkArity(pc, label, operand, prototype.arity, prototype.arity)
-        callers.add(move(frame))
-        frame = Frame(
-          body: prototype, closure: move(stack[base].function), localBase: locals.len
-        )
-        locals.setLen(frame.localBase + prototype.localCount)
-        for i in 0 ..< operand:
-          locals[frame.localBase + i] = move(stack[base + 1 + i])
-        stack.setLen(base)
-      else:
-        let value =
-          vm.invoke(callee, stack.toOpenArray(base + 1, stack.high), body[], pc, worker)
-        stack[base] = value
-        stack.setLen(base + 1)
-    of opReturn:
-      if callers.len == 0:
-        return stack.pop()
-      # The callee leaves its result on the operand stack for its caller.
-      locals.setLen(frame.localBase)
-      frame = callers.pop()
-    of opAppend:
-      let item = stack.pop()
-      stack[^1].elements.add(item)
-    of opCheckKey:
-      let key = stack[^1]
-      if key in stack[^2].entries:
-        body[].fail(pc, "duplicate map key " & $key)
-    of opInsert:
-      let value = stack.pop()
-      let key = stack.pop()
-      stack[^1].entries[key] = value
-    of opInclude:
-      let item = stack.pop()
-      if item in stack[^1].members:
-        body[].fail(pc, "duplicate set member " & $item)
-      stack[^1].members.incl(item)
-    of opFuture:
-      when futuresSupported:
-        let fn = stack.pop().function
-        let future =
-          try:
-            vm.queue.submit(FutureJob(function: fn, globals: vm.globals), runWorkerJob)
-          except ResourceExhaustedError as error:
-            body[].fail(pc, error.msg, error)
-        stack.add(Value(kind: ValueKind.Future, future: future))
-      else:
-        body[].fail(pc, futuresUnavailable)
-    of opError:
-      body[].fail(pc, $body.constants[operand].text)
+    try:
+      while true:
+        let pc = frame.pc
+        let body = frame.body
+        let instruction = body.instructions[pc]
+        let operand = instruction.operand
+        inc frame.pc
+        case instruction.opcode
+        of opConstant:
+          stack.add(body.constants[operand])
+        of opLoadLocal:
+          stack.add(locals[frame.localBase + operand])
+        of opLoadSelf:
+          stack.add(Value(kind: ValueKind.Function, function: frame.closure))
+        of opStoreLocal:
+          locals[frame.localBase + operand] = stack.pop()
+        of opLoadCapture:
+          stack.add(frame.closure[].captures[operand])
+        of opLoadGlobal:
+          let symbol {.cursor.} = body.constants[operand]
+          if symbol.kind == ValueKind.Builtin:
+            stack.add(vm.globals.getOrDefault(symbol.text, symbol))
+          else:
+            let global = vm.globals.get(symbol.text)
+            if global.isNone:
+              body[].fail(pc, "unbound symbol '" & $symbol.text & "'")
+            stack.add(global.get())
+        of opStoreGlobal:
+          vm.globals[body.constants[operand].text] = stack[^1]
+        of opClosure:
+          let prototype {.cursor.} = body.functions[operand]
+          var closure = ClosureData(code: prototype, name: prototype[].name)
+          for slot in prototype[].captures:
+            case slot.kind
+            of SlotKind.Local:
+              closure.captures.add(locals[frame.localBase + slot.index])
+            of SlotKind.Self:
+              closure.captures.add(
+                Value(kind: ValueKind.Function, function: frame.closure)
+              )
+            of SlotKind.Capture:
+              closure.captures.add(frame.closure[].captures[slot.index])
+          stack.add(
+            Value(kind: ValueKind.Function, function: initCloveFunction(move(closure)))
+          )
+        of opPop:
+          discard stack.pop()
+        of opJump:
+          frame.pc = operand
+        of opJumpIfFalse:
+          if not stack.pop().truthy():
+            frame.pc = operand
+        of opCall:
+          let base = stack.high - operand
+          # Transfer a Clove closure to its frame before removing the operand.
+          let callee {.cursor.} = stack[base]
+          if callee.kind == ValueKind.Function and not callee.function.isEmpty and
+              not callee.function[].code.isEmpty:
+            let fn = addr callee.function[]
+            let prototype = addr fn.code[]
+            if operand != prototype.arity:
+              let label =
+                if fn.name.len == 0:
+                  "fn"
+                else:
+                  $fn.name
+              body[].checkArity(pc, label, operand, prototype.arity, prototype.arity)
+            callers.add(move(frame))
+            frame = Frame(
+              body: prototype,
+              closure: move(stack[base].function),
+              localBase: locals.len,
+            )
+            locals.setLen(frame.localBase + prototype.localCount)
+            for i in 0 ..< operand:
+              locals[frame.localBase + i] = move(stack[base + 1 + i])
+            stack.setLen(base)
+          else:
+            let value = vm.invoke(
+              callee, stack.toOpenArray(base + 1, stack.high), body[], pc, worker
+            )
+            stack[base] = value
+            stack.setLen(base + 1)
+        of opReturn:
+          if callers.len == 0:
+            return stack.pop()
+          # The callee leaves its result on the operand stack for its caller.
+          locals.setLen(frame.localBase)
+          frame = callers.pop()
+        of opAppend:
+          let item = stack.pop()
+          stack[^1].elements.add(item)
+        of opCheckKey:
+          let key = stack[^1]
+          if key in stack[^2].entries:
+            body[].fail(pc, "duplicate map key " & $key)
+        of opInsert:
+          let value = stack.pop()
+          let key = stack.pop()
+          stack[^1].entries[key] = value
+        of opInclude:
+          let item = stack.pop()
+          if item in stack[^1].members:
+            body[].fail(pc, "duplicate set member " & $item)
+          stack[^1].members.incl(item)
+        of opFuture:
+          when futuresSupported:
+            let fn = stack.pop().function
+            let future =
+              try:
+                vm.queue.submit(
+                  FutureJob(function: fn, globals: vm.globals), runWorkerJob
+                )
+              except ResourceExhaustedError as error:
+                body[].fail(pc, error.msg, error)
+            stack.add(Value(kind: ValueKind.Future, future: future))
+          else:
+            body[].fail(pc, futuresUnavailable)
+        of opTry:
+          handlers.add(
+            Handler(pc: operand, callerDepth: callers.len, stackLen: stack.len)
+          )
+        of opEndTry:
+          discard handlers.pop()
+        of opThrow:
+          body[].throwValue(pc, stack.pop())
+        of opError:
+          body[].fail(pc, $body.constants[operand].text)
+    except EvalError as error:
+      if handlers.len == 0:
+        raise
+      # Unwind to the frame that entered the innermost try and run its catch.
+      let handler = handlers.pop()
+      if callers.len > handler.callerDepth:
+        frame = move(callers[handler.callerDepth])
+        callers.setLen(handler.callerDepth)
+      locals.setLen(frame.localBase + frame.body.localCount)
+      stack.setLen(handler.stackLen)
+      stack.add(caughtValue(error))
+      frame.pc = handler.pc
 
 when futuresSupported:
   proc runWorkerJob(
@@ -270,15 +356,16 @@ when futuresSupported:
         value: child.run(job.function[].code, job.function, worker = true),
       )
     except EvalError as error:
-      result = FutureOutcome(
-        failed: true,
-        failure: FutureFailure(
-          message: error.msg.toImmStr(),
-          located: true,
-          sourceName: error.sourceName.toImmStr(),
-          position: error.position,
-        ),
+      var failure = FutureFailure(
+        message: error.msg.toImmStr(),
+        located: true,
+        sourceName: error.sourceName.toImmStr(),
+        position: error.position,
       )
+      if error of ThrownError:
+        failure.thrown = true
+        failure.value = (ref ThrownError)(error).value
+      result = FutureOutcome(failed: true, failure: failure)
     except CatchableError as error:
       result = FutureOutcome(
         failed: true, failure: FutureFailure(message: error.msg.toImmStr())

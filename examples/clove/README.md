@@ -44,19 +44,43 @@ $ nim r --hints:off src/thetos/clove/clove.nim -e '(count #{:a :b})'
 | `if`, `do` | Select one branch or evaluate a body in order. Only `nil` and `false` are false. |
 | `let`, `def` | Bind names sequentially in a lexical scope or define a session global. |
 | `fn`, `defn` | Create fixed-arity functions with lexical captures. Named functions can call themselves. |
+| `loop`, `recur` | Bind loop variables, then rebind them and repeat with `recur`. A function body is also a `recur` target. `recur` must be in tail position. |
+| `try`, `catch`, `throw` | Throw any value and catch it with `(catch :default e ...)`. Runtime errors arrive as `EvalError` records. |
 | `future`, `deref` | Evaluate a body on a worker and wait for its cached result. |
 | `list`, `vector`, `hash-map`, `hash-set` | Construct collections from evaluated arguments. |
-| `get`, `contains?`, `count`, `first`, `rest`, `nth` | Look up keys, count members, and access elements. String indices count Unicode code points. |
-| `assoc`, `dissoc`, `conj`, `disj` | Return updated collections. `conj` appends to vectors and prepends to lists. |
-| `+`, `-`, `*`, `/`, `quot` | Calculate with signed 64-bit integers or double-precision floats. `/` returns a float. `quot` divides integers and truncates toward zero. |
+| `record`, `record-type` | Build a map tagged with a type name, such as `(record 'Point :x 1)`, or read the tag. |
+| `get`, `get-in`, `contains?`, `count`, `first`, `rest`, `nth` | Look up keys or key paths, count members, and access elements. String indices count Unicode code points. |
+| `assoc`, `assoc-in`, `dissoc`, `conj`, `disj` | Return updated collections. `conj` appends to vectors and prepends to lists. |
+| `+`, `-`, `*`, `/`, `quot`, `rem` | Calculate with signed 64-bit integers or double-precision floats. `/` returns a float. `quot` and `rem` truncate toward zero. |
 | `=`, `<`, `<=`, `>`, `>=`, `not` | Test structural equality, order numbers, or negate a truth value. |
-| `str`, `println` | Build a string or print a line. |
+| `str`, `println`, `name` | Build a string, print a line, or get a keyword's name. |
 
 Maps, keywords, sets, and vectors can be called for lookup. Lists and vectors
 with equal elements compare equal, including when used as keys. Map and set
 literals report duplicate keys or members at their source location. The
 `hash-map` constructor keeps the last value for a key, and `hash-set`
 keeps the first of any equal members.
+
+A record prints as `#Point{:x 1 :y 2}`. It works with `get`, `assoc`,
+`contains?`, `count`, and keyword lookup like a map, and equals only a record
+with the same type name and entries. Like a Clojure record, it cannot be
+called, and `dissoc` returns a plain map.
+
+```clojure
+(defn check [x]
+  (if (< x 0) (throw (record 'NegativeError :msg "negative" :value x)) x))
+
+(try (check -3) (catch :default e [(record-type e) (:value e)]))
+;; => [NegativeError -3]
+```
+
+A `catch` receives the thrown value itself, or a record such as
+`#EvalError{:msg "nth index out of bounds: 3"}` for a runtime error. An
+uncaught record with a `:msg` string reports that message. A thrown value
+keeps its identity when `deref` rethrows it from a future. Nim callbacks can
+throw a Clove value with `raise newThrownError(value)`. Clove compiles errors
+into the code that would run them, so a `catch` also sees a misplaced `recur`
+inside its body. `finally` is not supported.
 
 Clove reads floating-point literals such as `1.5` and `2e-3` as `float64`.
 Mixed arithmetic and ordering promote integers to `float64`. Equality
@@ -132,6 +156,110 @@ captured values. Compiled instructions live in a flat `ImmVec`. Constants,
 source positions, and captures use `TrieVec`. The working stacks use contiguous
 buffers so builtins can borrow their arguments as an open array.
 The VM dispatches opcodes with a Nim `case` statement.
+
+## Nim syntax
+
+`thetos/clove/nimsyntax` runs a subset of Nim on Clove. It parses source with
+the Nim compiler's own parser and lowers it to Clove forms. Objects become
+records, so assigning one copies it the way Nim objects do, and a change only
+rebinds the variable that holds it.
+
+The `clove` command includes it only when built with `-d:cloveNimSyntax`, so
+a default build does not compile the Nim parser. With it, a file ending in
+`.nim` runs as Nim, and `--nim` selects Nim for `-e CODE` or standard input.
+The REPL stays Clojure.
+
+```console
+$ nim r --hints:off -d:cloveNimSyntax src/thetos/clove/clove.nim examples/clove/inventory.nim
+true false
+3 @["restock pear", "missing kiwi"]
+...
+```
+
+[inventory.nim](inventory.nim) is also a valid Nim program and prints the same
+output when compiled natively. Add `--emit` to print the Clojure instead of
+running it.
+
+```nim
+type Point = object
+  x, y: float
+
+proc translate(p: Point, dx, dy: float): Point =
+  result = p
+  result.x += dx
+  result.y += dy
+```
+
+lowers to
+
+```clojure
+(defn translate [p dx dy]
+  (let [result (record (quote Point) :x 0.0 :y 0.0)
+        result p
+        result (assoc result :x (+ (get result :x) dx))
+        result (assoc result :y (+ (get result :y) dy))]
+    result))
+```
+
+A `NimSession` keeps types and procs between submissions, which a later call
+needs to fill in field defaults and rebind `var` arguments. Its `vm` is an
+ordinary `Interpreter`.
+
+```nim
+import thetos/clove/nimsyntax
+
+var session: NimSession
+discard session.eval("""
+type Counter = object
+  hits: int
+proc hit(c: var Counter) = c.hits += 1
+var c = Counter()
+hit(c)
+""")
+doAssert $session.eval("c") == "#Counter{:hits 1}"
+doAssert $session.vm.eval("(:hits c)") == "1"
+```
+
+Importing `nimsyntax`, or building `clove` with `-d:cloveNimSyntax`, requires
+the compiler sources on the search path. This repository's `config.nims` adds
+`--path:"$nim"`, which points at the Nim installation.
+
+| Nim | Clove |
+| --- | --- |
+| `object`, `object of` | A record with every declared field. Missing fields get their declared default or Nim's zero value, including the selected branch of a case object. |
+| `seq`, `array` | A vector. `s.add x` becomes `s = (nim-add s x)`. |
+| `Table`, `HashSet`, `set` | A map or a set. Printing sorts entries, because Clove maps are unordered. |
+| tuple, named tuple | A list, which prints as `(1, 2)`, or a record with the type name `tuple`. |
+| `enum` member | A keyword such as `:red`. |
+| `char`, `string` | A string. A char is a one-character string, and indexes count Unicode code points. |
+| `var` and assignment | Rebinding: `p.x = v` becomes `(let [p (assoc p :x v)] ...)`. Module variables use `def`. |
+| `var` parameter | The proc returns the new value, or `[result v1 v2 ...]`, and the caller rebinds its arguments. |
+| `while`, `for` | `loop` and `recur`, carrying the variables the body assigns. |
+| `return`, `break`, `continue` | Each ends its path. Code after a branch that jumps is copied into the branches that do not. |
+| `raise`, `try`/`except` | `throw` and `catch`. Exceptions are records such as `#ValueError{:msg "..."}`, matched by type and subtype. |
+| `spawn f(x)`, `^fv` | `future` and `deref`. |
+
+The front end also handles `case` with ranges, `block`, nested procs,
+lambdas and `=>`, default and named arguments, `fmt` and `&` strings,
+`mapIt`/`filterIt`/`anyIt`/`allIt`, `map`/`filter`, and common `strutils`,
+`sequtils`, `tables`, and `sets` calls. The runtime helpers they call start
+with `nim-`, a name no Nim identifier can spell, and throw Nim exception
+records such as `KeyError` and `IndexDefect`.
+
+Rules that differ from Nim:
+
+* Code is dynamically typed. Type annotations supply defaults and turn integer
+  literals into floats where a float is declared. Generic parameters are ignored.
+* A call with `var` arguments must be a statement or the whole value of an
+  assignment, because Clove has to rebind its arguments right after it.
+* A closure captures values. Capturing a variable that is reassigned, or
+  assigning an outer variable from a nested proc, is an error.
+* `ref` and `ptr` types, overloading and operator procs, templates, macros,
+  iterators, methods, `when`, `defer`, `finally`, labeled `break`, format
+  specifiers, and `mitems`/`mpairs` are rejected with a `NimSyntaxError` at
+  their source position.
+* Identifiers are case-sensitive, and names that collide with Clove core
+  functions, such as `count`, get a `-nim` suffix.
 
 ## Futures
 

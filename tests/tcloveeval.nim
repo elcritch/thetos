@@ -349,6 +349,97 @@ suite "Clove evaluator":
         discard vm.eval(source)
     check vm.eval("(+ 2 3)").integer == 5
 
+  test "loop and recur rebind slots without growing the stack":
+    var vm: Interpreter
+    check $vm.eval(
+      "(loop [i 0 acc []] (if (< i 4) (recur (+ i 1) (conj acc (* i i))) acc))"
+    ) == "[0 1 4 9]"
+    check vm.eval("(loop [i 0] (if (< i 100000) (recur (+ i 1)) i))").integer == 100000
+    # recur evaluates every argument before rebinding.
+    check $vm.eval("(loop [a 1 b 2 n 0] (if (< n 1) (recur b a 1) [a b]))") == "[2 1]"
+    # A function body is also a recur target.
+    discard vm.eval("(defn fact [n acc] (if (<= n 1) acc (recur (- n 1) (* n acc))))")
+    check vm.eval("(fact 20 1)").integer == 2432902008176640000
+    # Closures made in an iteration keep that iteration's values.
+    check $vm.eval(
+      """
+      (let [fs (loop [i 0 fs []] (if (< i 3) (recur (+ i 1) (conj fs (fn [] i))) fs))]
+        [((nth fs 0)) ((nth fs 2))])
+    """
+    ) == "[0 2]"
+
+  test "recur is rejected outside a tail position or target":
+    var vm: Interpreter
+    for source in [
+      "(recur 1)", "(loop [i 0] (+ 1 (recur 1)))", "(loop [i 0] (recur))",
+      "((fn [x] (recur 1 2)) 1)", "(loop [i 0] (let [x (recur 1)] x))",
+      "(deref (future (recur)))", "(loop [i] i)",
+    ]:
+      checkpoint(source)
+      expect EvalError:
+        discard vm.eval(source)
+    # Compile errors surface when their code runs, so a surrounding try sees them.
+    check "tail position" in
+      $vm.eval("(loop [i 0] (try (recur 1) (catch :default e (:msg e))))")
+
+  test "try catches thrown values and runtime errors across frames":
+    var vm: Interpreter
+    discard vm.eval(
+      """
+      (defn check-positive [x]
+        (if (< x 0) (throw (record 'NegativeError :msg "negative" :value x)) x))
+      (defn safe [x]
+        (try (check-positive x) (catch :default e [(record-type e) (:value e)])))
+    """
+    )
+    check $vm.eval("[(safe 2) (safe -3)]") == "[2 [NegativeError -3]]"
+    check $vm.eval("(try (nth [] 3) (catch Exception e e))") ==
+      "#EvalError{:msg \"nth index out of bounds: 3\"}"
+    check $vm.eval("(try 1 2 (catch :default e :unused))") == "2"
+    check $vm.eval("(try :no-catch)") == ":no-catch"
+    # The handler sees bindings from before the try and the stack is restored.
+    check $vm.eval("(let [x 1] [x (try (+ 1 (throw x)) (catch :default e (+ e 10)))])") ==
+      "[1 11]"
+    check $vm.eval(
+      "(try (try (throw :inner) (catch :default e (throw [:outer e]))) (catch :default e e))"
+    ) == "[:outer :inner]"
+    try:
+      discard vm.eval("(do\n  (throw (record 'Boom :msg \"kaboom\")))", "throw.clj")
+      check false
+    except ThrownError as error:
+      check error.msg == "throw.clj:2:3: Boom: kaboom"
+      check $error.value == "#Boom{:msg \"kaboom\"}"
+    for source in [
+      "(try 1 (catch e 2))", "(try 1 (catch String e 2))", "(try 1 (finally 2))",
+      "(try 1 (catch :default e 2) 3)", "(throw)",
+    ]:
+      checkpoint(source)
+      expect EvalError:
+        discard vm.eval(source)
+
+  test "Nim callbacks can throw Clove values":
+    var vm: Interpreter
+    vm.defineFunction(
+      "fail-with",
+      proc(args: openArray[Value]): Value {.nimcall.} =
+        raise newThrownError(args[0]),
+    )
+    check $vm.eval("(try (fail-with {:code 7}) (catch :default e (:code e)))") == "7"
+
+  test "records keep a type name and act as maps for lookup and update":
+    var vm: Interpreter
+    discard vm.eval("(def p (record 'Point :x 1 :y 2))")
+    check $vm.eval("p") == "#Point{:x 1 :y 2}"
+    check $vm.eval("[(:x p) (get p :y) (contains? p :x) (count p) (record-type p)]") ==
+      "[1 2 true 2 Point]"
+    check $vm.eval("[(assoc p :x 5) (= p (record 'Point :x 1 :y 2)) (= p {:x 1 :y 2})]") ==
+      "[#Point{:x 5 :y 2} true false]"
+    check $vm.eval("[(dissoc p :x) (record-type {:x 1}) (assoc-in {:p p} [:p :y] 9)]") ==
+      "[{:y 2} nil {:p #Point{:x 1 :y 9}}]"
+    check vm.eval("(get #{(record 'A :k 1)} (record 'A :k 1))").kind == ValueKind.Record
+    expect EvalError:
+      discard vm.eval("(p :x)")
+
   test "reports a closure body error at its definition in an earlier submission":
     var vm: Interpreter
     let definition = "(defn broken []\n  missing)"

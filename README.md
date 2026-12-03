@@ -56,7 +56,8 @@ non-atomic reference counts live in `thetos/local`; see
 [Thread-local containers](#thread-local-containers).
 
 For a runnable example of updating nested maps and vectors, see the
-[Clove interpreter](examples/clove/README.md).
+[Clove interpreter](examples/clove/README.md), which can also run a subset of
+Nim syntax.
 
 Use `toImmVec` to freeze a sequence or copy an open array into a fixed-length
 vector. `ImmVec` shares its contiguous storage in O(1) and supports O(1)

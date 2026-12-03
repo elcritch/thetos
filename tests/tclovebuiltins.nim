@@ -140,6 +140,31 @@ suite "Clove core functions":
     check core("str", input, keyword("k"), number(3), Value()) ==
       stringValue("a😀Ω:k3")
 
+  test "rem, name, get-in, assoc-in, and record functions":
+    check core("rem", number(-7), number(2)) == number(-1)
+    check core("rem", number(low(int64)), number(-1)) == number(0)
+    expect ValueError:
+      discard core("rem", number(1), number(0))
+    check core("name", keyword("red")) == stringValue("red")
+    let nested =
+      core("assoc-in", Value(), core("vector", keyword("a"), number(0)), number(1))
+    check $nested == "{:a {0 1}}"
+    check core("get-in", nested, core("vector", keyword("a"), number(0))) == number(1)
+    check core(
+      "get-in", nested, core("vector", keyword("missing"), keyword("x")), keyword("d")
+    ) == keyword("d")
+    expect ValueError:
+      discard core("assoc-in", nested, core("vector"), number(1))
+    let point = core("record", keyword("Point"), keyword("x"), number(1))
+    check point.kind == ValueKind.Record
+    check $core("record-type", point) == "Point"
+    check $core("conj", point, core("vector", keyword("y"), number(2))) ==
+      "#Point{:x 1 :y 2}"
+    expect ValueError:
+      discard core("record", stringValue(""))
+    expect ValueError:
+      discard core("record", keyword("P"), keyword("x"))
+
   test "failed collection updates release partial results while evaluating arguments":
     let before = liveAllocations()
     block:

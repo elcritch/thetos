@@ -380,3 +380,166 @@ proc readForms*(input: string, sourceName = "<input>"): TrieVec[Form] =
   for form in iterForms(input, sourceName):
     forms.add(form)
   result = move(forms)
+
+proc quoteString*(text: ImmStr): string =
+  ## Write a string in reader syntax, escaping quotes and control characters.
+  result.add('"')
+  for ch in text:
+    case ch
+    of '"':
+      result.add("\\\"")
+    of '\\':
+      result.add("\\\\")
+    of '\b':
+      result.add("\\b")
+    of '\f':
+      result.add("\\f")
+    of '\n':
+      result.add("\\n")
+    of '\r':
+      result.add("\\r")
+    of '\t':
+      result.add("\\t")
+    else:
+      if ch < ' ' or ch == '\x7f':
+        result.add("\\u" & toHex(ord(ch), 4))
+      else:
+        result.add(ch)
+  result.add('"')
+
+proc addSource(result: var string, form: Form, indent: int, width: int)
+
+proc oneLine(form: Form): string =
+  result.addSource(form, 0, high(int))
+
+proc headArguments(form: Form): int =
+  ## How many arguments stay on a broken list's first line, after its head.
+  let head = form.elements[0]
+  if head.kind != FormKind.Symbol:
+    return 0
+  case $head.text
+  of "defn":
+    2
+  of "fn":
+    if form.elements.len > 1 and form.elements[1].kind == FormKind.Symbol: 2 else: 1
+  of "catch":
+    2
+  of "do", "try":
+    0
+  else:
+    1
+
+proc addPairs(result: var string, form: Form, indent: int, width: int) =
+  ## Print a binding vector with one name and value per line.
+  result.add('[')
+  let inner = indent + 1
+  for i, item in form.elements:
+    if i > 0:
+      if i mod 2 == 0:
+        result.add('\n')
+        result.add(spaces(inner))
+      else:
+        result.add(' ')
+    let column =
+      if i mod 2 == 0:
+        inner
+      else:
+        inner + oneLine(form.elements[i - 1]).len + 1
+    result.addSource(item, column, width)
+  result.add(']')
+
+proc addSource(result: var string, form: Form, indent: int, width: int) =
+  case form.kind
+  of FormKind.Nil:
+    result.add("nil")
+  of FormKind.Bool:
+    result.add($form.boolean)
+  of FormKind.Integer:
+    result.add($form.integer)
+  of FormKind.Float:
+    let number = form.floating
+    if number != number:
+      result.add("##NaN")
+    elif number == Inf:
+      result.add("##Inf")
+    elif number == NegInf:
+      result.add("##-Inf")
+    else:
+      result.add($number)
+  of FormKind.String:
+    result.add(quoteString(form.text))
+  of FormKind.Symbol:
+    result.add($form.text)
+  of FormKind.Keyword:
+    result.add(':')
+    result.add($form.text)
+  of FormKind.List, FormKind.Vector, FormKind.Set, FormKind.Map:
+    let (opener, closer) =
+      case form.kind
+      of FormKind.List:
+        ("(", ")")
+      of FormKind.Vector:
+        ("[", "]")
+      of FormKind.Set:
+        ("#{", "}")
+      else:
+        ("{", "}")
+    var parts: seq[Form]
+    if form.kind == FormKind.Map:
+      for entry in form.entries:
+        parts.add(entry.key)
+        parts.add(entry.value)
+    else:
+      for item in form.elements:
+        parts.add(item)
+    var flat = opener
+    for i, part in parts:
+      if i > 0:
+        flat.add(' ')
+      flat.add(oneLine(part))
+    flat.add(closer)
+    if indent + flat.len <= width or parts.len < 2:
+      result.add(flat)
+      return
+    result.add(opener)
+    if form.kind != FormKind.List:
+      # Align members under the first one. Maps keep each key with its value.
+      let inner = indent + opener.len
+      for i, part in parts:
+        if i > 0:
+          if form.kind == FormKind.Map and i mod 2 == 1:
+            result.add(' ')
+          else:
+            result.add('\n')
+            result.add(spaces(inner))
+        result.addSource(part, inner, width)
+      result.add(closer)
+      return
+    # Keep the head and its leading arguments on the first line; indent the body by two.
+    let keep = min(form.headArguments(), parts.len - 1)
+    let binds =
+      parts[0].kind == FormKind.Symbol and $parts[0].text in ["let", "loop"] and
+      parts.len > 1 and parts[1].kind == FormKind.Vector
+    var column = indent + 1
+    for i in 0 .. keep:
+      if i > 0:
+        result.add(' ')
+        inc column
+      if i == 1 and binds:
+        result.addPairs(parts[i], column, width)
+      else:
+        result.addSource(parts[i], column, width)
+      column += oneLine(parts[i]).len
+    for i in keep + 1 .. parts.high:
+      result.add('\n')
+      result.add(spaces(indent + 2))
+      result.addSource(parts[i], indent + 2, width)
+    result.add(closer)
+
+proc `$`*(form: Form): string =
+  ## Print a form in reader syntax on one line.
+  oneLine(form)
+
+proc toSource*(form: Form, width = 80): string =
+  ## Print a form in reader syntax, breaking collections wider than `width`.
+  result.addSource(form, 0, width)
