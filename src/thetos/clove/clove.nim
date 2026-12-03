@@ -30,7 +30,7 @@ proc repl(vm: var Interpreter): int =
           continue
         consumed = form.span.stop.offset
         try:
-          stdout.writeLine($vm.eval(form, sourceName))
+          stdout.write($vm.eval(form, sourceName) & '\n')
         except EvalError as error:
           stderr.writeLine(error.msg)
     except IncompleteInputError as error:
@@ -63,7 +63,7 @@ proc runClove*(args: openArray[string], interactive: bool): int =
       else:
         stderr.writeLine(Usage)
         return 2
-    stdout.writeLine($value)
+    stdout.write($value & '\n')
   except ReaderError, EvalError, IOError:
     stderr.writeLine(getCurrentExceptionMsg())
     return 1

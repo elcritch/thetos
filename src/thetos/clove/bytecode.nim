@@ -1,7 +1,7 @@
 ## Instructions and values shared by the Clove compiler and evaluator.
 
 import ../[triemap, trieset]
-import ./reader
+import ./[futures, reader]
 
 type
   Opcode* = enum
@@ -21,6 +21,7 @@ type
     opCheckKey
     opInsert
     opInclude
+    opFuture
     opError
 
   Instruction* = object
@@ -58,6 +59,7 @@ type
     Set
     Builtin
     Function
+    Future
 
   Value* = object
     case kind*: ValueKind
@@ -77,12 +79,19 @@ type
       members*: TrieSet[Value]
     of ValueKind.Function:
       function*: CloveFunction
+    of ValueKind.Future:
+      future*: FutureState[Value]
 
   CloveFunction* = ref object
     code*: FunctionCode
     captures*: TrieVec[Value]
     name*: ImmStr
     callback*: NativeFunction
+    threadSafeCallback*: ThreadSafeFunction
 
   NativeFunction* = proc(args: openArray[Value]): Value {.closure.}
     ## An embedded Nim function. The argument slice is borrowed for the call.
+
+  ThreadSafeFunction* =
+    proc(args: openArray[Value]): Value {.closure, gcsafe, raises: [CatchableError].}
+    ## An embedded Nim function that can also run on workers.

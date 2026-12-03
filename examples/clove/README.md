@@ -43,6 +43,7 @@ $ nim r --hints:off src/thetos/clove/clove.nim -e '(count #{:a :b})'
 | `if`, `do` | Select one branch or evaluate a body in order. Only `nil` and `false` are false. |
 | `let`, `def` | Bind names sequentially in a lexical scope or define a session global. |
 | `fn`, `defn` | Create fixed-arity functions with lexical captures. Named functions can call themselves. |
+| `future`, `deref` | Evaluate a body on a worker and wait for its cached result. |
 | `list`, `vector`, `hash-map`, `hash-set` | Construct collections from evaluated arguments. |
 | `get`, `contains?`, `count`, `first`, `rest`, `nth` | Look up keys, count members, and access elements. String indices count Unicode code points. |
 | `assoc`, `dissoc`, `conj`, `disj` | Return updated collections. `conj` appends to vectors and prepends to lists. |
@@ -122,6 +123,30 @@ captured values. The VM uses Thetos vectors for compiled constants, source
 positions, and captures. The instruction stream and working stacks use
 contiguous buffers, so builtins can borrow their arguments as an open array.
 The VM dispatches opcodes with a Nim `case` statement.
+
+## Futures
+
+```clojure
+(let [base {:hits [1 2]}
+      left (future (assoc base :hits (conj (:hits base) 3)))
+      right (future (assoc base :hits (conj (:hits base) 4)))]
+  [base (deref left) (deref right)])
+```
+
+`future` returns immediately after submitting its body to a process-wide
+pool of two workers. Each body captures the current lexical bindings and
+a snapshot of the session globals. Definitions made by the body stay in
+that worker's evaluation. A worker awaiting a queued future can run that
+job itself, so nested waits can make progress even with both workers busy.
+
+Repeated calls to `deref` return the cached value or report the cached
+error at its original source location. The pool drains its jobs on normal
+process exit. Futures require `--threads:on --mm:atomicArc`.
+
+Use `defineThreadSafeFunction` for Nim callbacks that may run in a future.
+Those callbacks use Nim's `gcsafe` effect and must synchronize access to
+any mutable state they share. Callbacks registered with `defineFunction`
+run on the calling thread.
 
 ## Read source forms
 

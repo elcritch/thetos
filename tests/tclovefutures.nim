@@ -1,0 +1,124 @@
+import std/[strutils, unittest]
+import thetos/clove/clove
+
+when compileOption("threads") and defined(gcAtomicArc):
+  import std/[monotimes, os, times]
+  import thetos/atom
+
+  suite "Clove futures":
+    test "workers capture lexical values and use a snapshot of global definitions":
+      var vm: Interpreter
+      let value = vm.eval(
+        """
+        (def current 10)
+        (let [n 5 f (future (+ n current)) n 7]
+          (def current 2)
+          [(deref f) (deref f) n current])
+        """
+      )
+      check $value == "[15 15 7 2]"
+      check $vm.eval("(let [f (future (def current 99) current)] [(deref f) current])") ==
+        "[99 2]"
+
+    test "two native workers run concurrently and can await nested futures":
+      let arrivals = newAtomRef(0)
+      var vm: Interpreter
+      vm.defineThreadSafeFunction(
+        "rendezvous",
+        proc(args: openArray[Value]): Value {.gcsafe.} =
+          arrivals.updateIt(it + 1)
+          let deadline = getMonoTime() + initDuration(seconds = 5)
+          while arrivals.load() < 2:
+            if getMonoTime() >= deadline:
+              raise newException(
+                ValueError, "both future workers must reach the rendezvous"
+              )
+            sleep(1)
+          toClove(getThreadId()),
+      )
+      let ids = vm
+        .eval(
+          """
+        (defn work [] (let [id (rendezvous)] (deref (future id))))
+        (let [a (future (work)) b (future (work)) wait deref]
+          [(wait a) (wait b)])
+        """
+        )
+        .fromClove(TrieVec[int])
+      check ids[0] != ids[1]
+      check ids[0] != getThreadId()
+      check ids[1] != getThreadId()
+      check arrivals.load() == 2
+
+    test "a future can be dereferenced in later submissions and outlive its session":
+      let permitted = newAtomRef(false)
+      var future: Value
+      block:
+        var vm: Interpreter
+        vm.defineThreadSafeFunction(
+          "wait-for-submission",
+          proc(args: openArray[Value]): Value {.gcsafe.} =
+            let deadline = getMonoTime() + initDuration(seconds = 5)
+            while not permitted.load():
+              if getMonoTime() >= deadline:
+                raise
+                  newException(ValueError, "future submission must return before deref")
+              sleep(1)
+            toClove(9),
+        )
+        future = vm.eval("(def answer (future (wait-for-submission)))")
+        check future.kind == ValueKind.Future
+        check $future == "#<future>"
+        check vm.eval("(= answer answer)").boolean
+      permitted.store(true)
+      var receiver: Interpreter
+      receiver.defineValue("answer", future)
+      check receiver.eval("(clojure.core/deref answer)").integer == 9
+
+    test "worker errors are cached with their original source location":
+      var vm: Interpreter
+      discard vm.eval("(def failed (future\n  missing))", "worker.clj")
+      var prior: ref EvalError
+      for i in 0 ..< 2:
+        try:
+          discard vm.eval("(deref failed)", "caller.clj")
+          check false
+        except EvalError as error:
+          check error.sourceName == "worker.clj"
+          check error.position == SourcePosition(line: 2, column: 3, offset: 22)
+          check error.msg.contains("unbound symbol")
+          check error != prior
+          prior = error
+
+    test "workers reject ordinary Nim callbacks without invoking them":
+      var calls = 0
+      var vm: Interpreter
+      vm.defineFunction(
+        "caller-only",
+        proc(args: openArray[Value]): Value =
+          inc calls
+          toClove(calls),
+      )
+      try:
+        discard vm.eval("(deref (future (caller-only)))")
+        check false
+      except EvalError as error:
+        check error.msg.contains("restricted to the calling thread")
+      check calls == 0
+      check vm.eval("(caller-only)").integer == 1
+
+    test "deref requires exactly one future":
+      var vm: Interpreter
+      for source in ["(deref)", "(deref nil)", "(deref (future 1) 2)"]:
+        expect EvalError:
+          discard vm.eval(source)
+else:
+  suite "Clove futures without atomic ARC and threads":
+    test "the VM reports the required build options":
+      var vm: Interpreter
+      try:
+        discard vm.eval("(future 1)")
+        check false
+      except EvalError as error:
+        check error.msg.contains("--threads:on and --mm:atomicArc")
+      check vm.eval("(+ 1 2)").integer == 3

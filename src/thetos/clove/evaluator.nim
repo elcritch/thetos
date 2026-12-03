@@ -1,7 +1,7 @@
 ## Run Clove bytecode with a value stack and explicit call frames.
 
 import std/options
-import ./[builtins, bytecode, compiler, conversions, values]
+import ./[builtins, bytecode, compiler, conversions, futures, values]
 
 export conversions, values
 
@@ -9,6 +9,8 @@ type
   Interpreter* = object
     ## A session's global definitions. The default value starts an empty session.
     globals: TrieMap[ImmStr, Value]
+    when futuresSupported:
+      queue: WorkerQueue
 
   EvalError* = object of ValueError
     sourceName*: string
@@ -43,6 +45,8 @@ proc checkArity(
         $minimum & " or " & $maximum
     code.fail(pc, name & " expects " & expected & " argument(s), got " & $actual)
 
+const evaluatorBuiltins = @builtinNames & "deref"
+
 proc resolve(vm: Interpreter, name: ImmStr, code: FunctionCode, pc: int): Value =
   let global = vm.globals.get(name)
   if global.isSome:
@@ -53,22 +57,64 @@ proc resolve(vm: Interpreter, name: ImmStr, code: FunctionCode, pc: int): Value 
       name[prefix.len .. ^1]
     else:
       name
-  for candidate in builtinNames:
+  for candidate in evaluatorBuiltins:
     if builtin == candidate:
       return Value(kind: ValueKind.Builtin, text: builtin)
   code.fail(pc, "unbound symbol '" & $name & "'")
 
-proc invoke(callee: Value, args: openArray[Value], code: FunctionCode, pc: int): Value =
+const futuresUnavailable = "Clove futures require --threads:on and --mm:atomicArc"
+
+proc deref(
+    vm: Interpreter, args: openArray[Value], code: FunctionCode, pc: int
+): Value =
+  code.checkArity(pc, "deref", args.len, 1, 1)
+  if args[0].kind != ValueKind.Future or args[0].future == nil:
+    code.fail(pc, "deref expects a future")
+  when futuresSupported:
+    let outcome = args[0].future.awaitResult(vm.queue)
+    if outcome.error of EvalError:
+      # Each deref raises a fresh exception so tracebacks can be recorded independently.
+      let original = (ref EvalError)(outcome.error)
+      let error = newException(EvalError, original.msg)
+      error.sourceName = original.sourceName
+      error.position = original.position
+      raise error
+    if outcome.error != nil:
+      code.fail(pc, outcome.error.msg)
+    result = outcome.value
+  else:
+    code.fail(pc, futuresUnavailable)
+
+proc invoke(
+    vm: Interpreter,
+    callee: Value,
+    args: openArray[Value],
+    code: FunctionCode,
+    pc: int,
+    worker: static bool,
+): Value =
   case callee.kind
   of ValueKind.Function:
     let fn = callee.function
-    if fn == nil or fn.callback == nil:
+    if fn == nil:
       code.fail(pc, "cannot call a value of kind " & $callee.kind)
     try:
-      result = fn.callback(args)
+      if fn.threadSafeCallback != nil:
+        return fn.threadSafeCallback(args)
+      when not worker:
+        if fn.callback != nil:
+          return fn.callback(args)
     except CatchableError as error:
       code.fail(pc, error.msg, error)
+    when worker:
+      if fn.callback != nil:
+        code.fail(
+          pc, "Nim function '" & $fn.name & "' is restricted to the calling thread"
+        )
+    code.fail(pc, "cannot call a value of kind " & $callee.kind)
   of ValueKind.Builtin:
+    if callee.text == "deref":
+      return vm.deref(args, code, pc)
     try:
       result = callBuiltin(callee.text.toCString(), args)
     except ValueError as error:
@@ -98,11 +144,31 @@ proc invoke(callee: Value, args: openArray[Value], code: FunctionCode, pc: int):
   else:
     code.fail(pc, "cannot call a value of kind " & $callee.kind)
 
-proc run(vm: var Interpreter, code: FunctionCode): Value =
+when futuresSupported:
+  proc evaluateFuture(vm: var Interpreter, fn: CloveFunction): Value {.gcsafe.}
+
+  proc submitFuture(
+      queue: WorkerQueue, fn: CloveFunction, globals: TrieMap[ImmStr, Value]
+  ): FutureState[Value] =
+    queue.submit(
+      proc(workerQueue: WorkerQueue): Outcome[Value] {.gcsafe.} =
+        var child = Interpreter(globals: globals, queue: workerQueue)
+        try:
+          result.value = child.evaluateFuture(fn)
+        except CatchableError as error:
+          result.error = error
+    )
+
+proc run(
+    vm: var Interpreter,
+    code: FunctionCode,
+    closure: CloveFunction = nil,
+    worker: static bool = false,
+): Value =
   var stack: seq[Value]
   var locals = newSeq[Value](code.localCount)
   var callers: seq[Frame]
-  var frame = Frame(code: code)
+  var frame = Frame(code: code, closure: closure)
 
   while true:
     let pc = frame.pc
@@ -165,8 +231,9 @@ proc run(vm: var Interpreter, code: FunctionCode): Value =
           locals[argSlot + i] = move(stack[base + 1 + i])
         stack.setLen(base)
       else:
-        let value =
-          invoke(callee, stack.toOpenArray(base + 1, stack.high), frame.code, pc)
+        let value = vm.invoke(
+          callee, stack.toOpenArray(base + 1, stack.high), frame.code, pc, worker
+        )
         stack[base] = value
         stack.setLen(base + 1)
     of opReturn:
@@ -191,8 +258,23 @@ proc run(vm: var Interpreter, code: FunctionCode): Value =
       if item in stack[^1].members:
         frame.code.fail(pc, "duplicate set member " & $item)
       stack[^1].members.incl(item)
+    of opFuture:
+      when futuresSupported:
+        let fn = stack.pop().function
+        let future =
+          try:
+            vm.queue.submitFuture(fn, vm.globals)
+          except ResourceExhaustedError as error:
+            frame.code.fail(pc, error.msg, error)
+        stack.add(Value(kind: ValueKind.Future, future: future))
+      else:
+        frame.code.fail(pc, futuresUnavailable)
     of opError:
       frame.code.fail(pc, $frame.code.constants[operand].text)
+
+when futuresSupported:
+  proc evaluateFuture(vm: var Interpreter, fn: CloveFunction): Value {.gcsafe.} =
+    vm.run(fn.code, fn, worker = true)
 
 proc definitionSymbol(name: string): ImmStr =
   let forms = readForms(name)
@@ -215,6 +297,19 @@ proc defineFunction*(vm: var Interpreter, name: string, callback: NativeFunction
   let symbol = definitionSymbol(name)
   vm.globals[symbol] = Value(
     kind: ValueKind.Function, function: CloveFunction(name: symbol, callback: callback)
+  )
+
+proc defineThreadSafeFunction*(
+    vm: var Interpreter, name: string, callback: ThreadSafeFunction
+) =
+  ## Bind a Nim closure that may run concurrently on future workers.
+  ## The caller provides synchronization for any mutable state the callback shares.
+  if callback == nil:
+    raise newException(ValueError, "function callback must be non-nil")
+  let symbol = definitionSymbol(name)
+  vm.globals[symbol] = Value(
+    kind: ValueKind.Function,
+    function: CloveFunction(name: symbol, threadSafeCallback: callback),
   )
 
 proc eval*(vm: var Interpreter, form: Form, sourceName = "<input>"): Value =

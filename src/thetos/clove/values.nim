@@ -3,16 +3,17 @@
 import std/[algorithm, hashes, strutils]
 import ../[triemap, trieset]
 import ./reader
-from ./bytecode import CloveFunction, NativeFunction, Value, ValueKind
+from ./bytecode import
+  CloveFunction, NativeFunction, ThreadSafeFunction, Value, ValueKind
 
 export reader, triemap, trieset
-export CloveFunction, NativeFunction, Value, ValueKind
+export CloveFunction, NativeFunction, ThreadSafeFunction, Value, ValueKind
 
 proc truthy*(value: Value): bool =
   ## Only nil and false are false in a conditional.
   value.kind != ValueKind.Nil and (value.kind != ValueKind.Bool or value.boolean)
 
-proc hash*(value: Value): Hash =
+proc hash*(value: Value): Hash {.gcsafe.} =
   ## Lists and vectors share a hash when their elements compare equal.
   let tag = if value.kind == ValueKind.Vector: ValueKind.List else: value.kind
   let payload =
@@ -33,9 +34,11 @@ proc hash*(value: Value): Hash =
       hash(value.members)
     of ValueKind.Function:
       hash(cast[pointer](value.function))
+    of ValueKind.Future:
+      hash(cast[pointer](value.future))
   !$(hash(tag) !& payload)
 
-proc `==`*(left, right: Value): bool =
+proc `==`*(left, right: Value): bool {.gcsafe.} =
   ## Sequential values compare element by element. Each closure has its own identity.
   if left.kind != right.kind:
     const sequences = {ValueKind.List, ValueKind.Vector}
@@ -59,6 +62,8 @@ proc `==`*(left, right: Value): bool =
     left.members == right.members
   of ValueKind.Function:
     left.function == right.function
+  of ValueKind.Future:
+    left.future == right.future
 
 proc quotedString(text: ImmStr): string =
   result.add('"')
@@ -107,6 +112,8 @@ proc `$`*(value: Value): string =
       result = "#<fn " & $value.function.name & ">"
     else:
       result = "#<fn>"
+  of ValueKind.Future:
+    result = "#<future>"
   of ValueKind.List, ValueKind.Vector:
     result.add(if value.kind == ValueKind.List: '(' else: '[')
     for i, item in value.elements:

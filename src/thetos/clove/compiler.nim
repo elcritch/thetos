@@ -76,6 +76,14 @@ proc compileBody(
       c.emit(opPop, forms[i].span.start)
     c.compileForm(forms[^1])
 
+proc emitClosure(
+    c, child: var Compiler, forms: TrieVec[Form], start: int, at: SourcePosition
+) =
+  child.compileBody(forms, start, at)
+  child.emit(opReturn, at)
+  c.emit(opClosure, at, c.code.functions.len)
+  c.code.functions.add(child.code)
+
 proc compileFunction(c: var Compiler, call: Form, paramIndex: int, name: ImmStr) =
   let at = call.span.start
   if paramIndex >= call.elements.len:
@@ -105,10 +113,7 @@ proc compileFunction(c: var Compiler, call: Form, paramIndex: int, name: ImmStr)
     seen.incl(param.text)
     discard child.addLocal(param.text)
 
-  child.compileBody(call.elements, paramIndex + 1, at)
-  child.emit(opReturn, at)
-  c.emit(opClosure, at, c.code.functions.len)
-  c.code.functions.add(child.code)
+  c.emitClosure(child, call.elements, paramIndex + 1, at)
 
 proc compileLet(c: var Compiler, call: Form) =
   let at = call.span.start
@@ -146,6 +151,12 @@ proc compileCall(c: var Compiler, call: Form) =
       return
     of "do":
       c.compileBody(forms, 1, at)
+      return
+    of "future":
+      var child =
+        Compiler(code: FunctionCode(sourceName: c.code.sourceName), parent: addr c)
+      c.emitClosure(child, forms, 1, at)
+      c.emit(opFuture, at)
       return
     of "if":
       if c.checkArity(call, "if", 2, 3):

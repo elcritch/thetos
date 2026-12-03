@@ -350,7 +350,8 @@ proc callBuiltin*(name: BuiltinName, args: openArray[Value]): Value =
       elif arg.kind != ValueKind.Nil or name == "println":
         line.add($arg)
     if name == "println":
-      stdout.writeLine(line)
+      line.add('\n')
+      stdout.write(line)
     else:
       result = Value(kind: ValueKind.String, text: line.toImmStr)
   else:
