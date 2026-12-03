@@ -118,10 +118,10 @@ Collections that already store `Value` share their storage, as do
 `ValueError`.
 
 Clove compiles each form into instructions for a stack VM. Local bindings use
-numbered slots, and closures share compiled function bodies and retain their own
-captured values. The VM uses Thetos vectors for compiled constants, source
-positions, and captures. The instruction stream and working stacks use
-contiguous buffers, so builtins can borrow their arguments as an open array.
+numbered slots, and closures share boxed function bodies and retain their own
+captured values. Compiled instructions live in a flat `ImmVec`. Constants,
+source positions, and captures use `TrieVec`. The working stacks use contiguous
+buffers so builtins can borrow their arguments as an open array.
 The VM dispatches opcodes with a Nim `case` statement.
 
 ## Futures
@@ -142,6 +142,8 @@ job itself, so nested waits can make progress even with both workers busy.
 Repeated calls to `deref` return the cached value or report the cached
 error at its original source location. The pool drains its jobs on normal
 process exit. Futures require `--threads:on --mm:atomicArc`.
+The future scheduler and Nim callback environments still use Nim-managed
+references.
 
 Use `defineThreadSafeFunction` for Nim callbacks that may run in a future.
 Those callbacks use Nim's `gcsafe` effect and must synchronize access to

@@ -22,6 +22,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | `SortedMap[K, V]`, `SortedSet[T]` | (no equivalent) | Comparison-ordered AVL tree |
 | `PriorityQueue[T]` | (no equivalent)         | Weight-biased leftist min-heap              |
 | `TrieVec[T]`    | `immer::vector`            | 32-way radix-balanced tree with tail        |
+| `ImmVec[T]`     | (no equivalent)            | immutable vector with flat storage           |
 | `FlexVec[T]`    | `immer::flex_vector`       | relaxed radix-balanced (RRB) tree with tail |
 | `FlexDeque[T]`  | (no equivalent)            | `FlexVec` with a head buffer too            |
 | `Box[T]`        | `immer::box`               | refcounted immutable value                  |
@@ -48,7 +49,7 @@ assert w[0] == 1              # `w` still sees the old element
 `import thetos` brings in every container. Each one also has its own
 module (`thetos/triemap`, `thetos/orderedmap`, `thetos/triemultimap`, `thetos/triebag`,
 `thetos/trieset`, `thetos/sortedmap`, `thetos/sortedset`, `thetos/trievec`,
-`thetos/flexvec`, `thetos/priorityqueue`, `thetos/box`, `thetos/atom`,
+`thetos/flexvec`, `thetos/immvec`, `thetos/priorityqueue`, `thetos/box`, `thetos/atom`,
 `thetos/immstr`, `thetos/flexstr`).
 Thread-local variants with
 non-atomic reference counts live in `thetos/local`; see
@@ -56,6 +57,10 @@ non-atomic reference counts live in `thetos/local`; see
 
 For a runnable example of updating nested maps and vectors, see the
 [Clove interpreter](examples/clove/README.md).
+
+Use `toImmVec` to freeze a sequence or copy an open array into a fixed-length
+vector. `ImmVec` shares its contiguous storage in O(1) and supports O(1)
+indexing. A nonempty sequence passed with `move` reuses its buffer.
 
 ## How updates work
 

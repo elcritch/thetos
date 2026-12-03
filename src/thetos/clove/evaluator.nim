@@ -1,6 +1,7 @@
 ## Run Clove bytecode with a value stack and explicit call frames.
 
 import std/options
+import ../[box, immvec]
 import ./[builtins, bytecode, compiler, conversions, futures, values]
 
 export conversions, values
@@ -17,7 +18,7 @@ type
     position*: SourcePosition
 
   Frame = object
-    code: FunctionCode
+    body: ptr FunctionCode
     closure: CloveFunction
     pc, localBase: int
 
@@ -25,12 +26,11 @@ proc fail(
     code: FunctionCode, pc: int, message: string, cause: ref CatchableError = nil
 ) {.noreturn.} =
   let at = code.positions[pc]
+  let sourceName = $code.sourceName
   let error = newException(
-    EvalError,
-    code.sourceName & ":" & $at.line & ":" & $at.column & ": " & message,
-    cause,
+    EvalError, sourceName & ":" & $at.line & ":" & $at.column & ": " & message, cause
   )
-  error.sourceName = code.sourceName
+  error.sourceName = sourceName
   error.position = at
   raise error
 
@@ -95,9 +95,9 @@ proc invoke(
 ): Value =
   case callee.kind
   of ValueKind.Function:
-    let fn = callee.function
-    if fn == nil:
+    if callee.function.isEmpty:
       code.fail(pc, "cannot call a value of kind " & $callee.kind)
+    let fn = addr callee.function[]
     try:
       if fn.threadSafeCallback != nil:
         return fn.threadSafeCallback(args)
@@ -161,44 +161,48 @@ when futuresSupported:
 
 proc run(
     vm: var Interpreter,
-    code: FunctionCode,
-    closure: CloveFunction = nil,
+    code: Box[FunctionCode],
+    closure: CloveFunction = CloveFunction(),
     worker: static bool = false,
 ): Value =
   var stack: seq[Value]
-  var locals = newSeq[Value](code.localCount)
+  var locals = newSeq[Value](code[].localCount)
   var callers: seq[Frame]
-  var frame = Frame(code: code, closure: closure)
+  # The root frame borrows from code. Call frames retain the closure that owns their code.
+  var frame = Frame(body: addr code[], closure: closure)
 
   while true:
     let pc = frame.pc
-    let instruction = frame.code.instructions[pc]
+    let body = frame.body
+    let instruction = body.instructions[pc]
     let operand = instruction.operand
     inc frame.pc
     case instruction.opcode
     of opConstant:
-      stack.add(frame.code.constants[operand])
+      stack.add(body.constants[operand])
     of opLoadLocal:
       stack.add(locals[frame.localBase + operand])
     of opStoreLocal:
       locals[frame.localBase + operand] = stack.pop()
     of opLoadCapture:
-      stack.add(frame.closure.captures[operand])
+      stack.add(frame.closure[].captures[operand])
     of opLoadGlobal:
-      let name = frame.code.constants[operand].text
-      stack.add(vm.resolve(name, frame.code, pc))
+      let name = body.constants[operand].text
+      stack.add(vm.resolve(name, body[], pc))
     of opStoreGlobal:
-      vm.globals[frame.code.constants[operand].text] = stack[^1]
+      vm.globals[body.constants[operand].text] = stack[^1]
     of opClosure:
-      let body = frame.code.functions[operand]
-      let closure = CloveFunction(code: body, name: body.name)
-      for slot in body.captures:
+      let prototype {.cursor.} = body.functions[operand]
+      var closure = ClosureData(code: prototype, name: prototype[].name)
+      for slot in prototype[].captures:
         case slot.kind
         of SlotKind.Local:
           closure.captures.add(locals[frame.localBase + slot.index])
         of SlotKind.Capture:
-          closure.captures.add(frame.closure.captures[slot.index])
-      stack.add(Value(kind: ValueKind.Function, function: closure))
+          closure.captures.add(frame.closure[].captures[slot.index])
+      stack.add(
+        Value(kind: ValueKind.Function, function: initCloveFunction(move(closure)))
+      )
     of opPop:
       discard stack.pop()
     of opJump:
@@ -210,30 +214,30 @@ proc run(
       let base = stack.high - operand
       # Retain the closure or produce the result before consuming the callee.
       let callee {.cursor.} = stack[base]
-      if callee.kind == ValueKind.Function and callee.function != nil and
-          callee.function.code != nil:
-        let fn = callee.function
-        if operand != fn.code.arity:
+      if callee.kind == ValueKind.Function and not callee.function.isEmpty and
+          not callee.function[].code.isEmpty:
+        let fn = addr callee.function[]
+        let prototype = addr fn.code[]
+        if operand != prototype.arity:
           let label =
             if fn.name.len == 0:
               "fn"
             else:
               $fn.name
-          frame.code.checkArity(pc, label, operand, fn.code.arity, fn.code.arity)
+          body[].checkArity(pc, label, operand, prototype.arity, prototype.arity)
         callers.add(move(frame))
-        frame = Frame(code: fn.code, closure: fn, localBase: locals.len)
-        locals.setLen(frame.localBase + frame.code.localCount)
+        frame = Frame(body: prototype, closure: callee.function, localBase: locals.len)
+        locals.setLen(frame.localBase + prototype.localCount)
         var argSlot = frame.localBase
-        if fn.code.name.len > 0:
+        if prototype.name.len > 0:
           locals[argSlot] = callee
           inc argSlot
         for i in 0 ..< operand:
           locals[argSlot + i] = move(stack[base + 1 + i])
         stack.setLen(base)
       else:
-        let value = vm.invoke(
-          callee, stack.toOpenArray(base + 1, stack.high), frame.code, pc, worker
-        )
+        let value =
+          vm.invoke(callee, stack.toOpenArray(base + 1, stack.high), body[], pc, worker)
         stack[base] = value
         stack.setLen(base + 1)
     of opReturn:
@@ -248,7 +252,7 @@ proc run(
     of opCheckKey:
       let key = stack[^1]
       if key in stack[^2].entries:
-        frame.code.fail(pc, "duplicate map key " & $key)
+        body[].fail(pc, "duplicate map key " & $key)
     of opInsert:
       let value = stack.pop()
       let key = stack.pop()
@@ -256,7 +260,7 @@ proc run(
     of opInclude:
       let item = stack.pop()
       if item in stack[^1].members:
-        frame.code.fail(pc, "duplicate set member " & $item)
+        body[].fail(pc, "duplicate set member " & $item)
       stack[^1].members.incl(item)
     of opFuture:
       when futuresSupported:
@@ -265,16 +269,16 @@ proc run(
           try:
             vm.queue.submitFuture(fn, vm.globals)
           except ResourceExhaustedError as error:
-            frame.code.fail(pc, error.msg, error)
+            body[].fail(pc, error.msg, error)
         stack.add(Value(kind: ValueKind.Future, future: future))
       else:
-        frame.code.fail(pc, futuresUnavailable)
+        body[].fail(pc, futuresUnavailable)
     of opError:
-      frame.code.fail(pc, $frame.code.constants[operand].text)
+      body[].fail(pc, $body.constants[operand].text)
 
 when futuresSupported:
   proc evaluateFuture(vm: var Interpreter, fn: CloveFunction): Value {.gcsafe.} =
-    vm.run(fn.code, fn, worker = true)
+    vm.run(fn[].code, fn, worker = true)
 
 proc definitionSymbol(name: string): ImmStr =
   let forms = readForms(name)
@@ -296,7 +300,8 @@ proc defineFunction*(vm: var Interpreter, name: string, callback: NativeFunction
     raise newException(ValueError, "function callback must be non-nil")
   let symbol = definitionSymbol(name)
   vm.globals[symbol] = Value(
-    kind: ValueKind.Function, function: CloveFunction(name: symbol, callback: callback)
+    kind: ValueKind.Function,
+    function: initCloveFunction(ClosureData(name: symbol, callback: callback)),
   )
 
 proc defineThreadSafeFunction*(
@@ -309,7 +314,7 @@ proc defineThreadSafeFunction*(
   let symbol = definitionSymbol(name)
   vm.globals[symbol] = Value(
     kind: ValueKind.Function,
-    function: CloveFunction(name: symbol, threadSafeCallback: callback),
+    function: initCloveFunction(ClosureData(name: symbol, threadSafeCallback: callback)),
   )
 
 proc eval*(vm: var Interpreter, form: Form, sourceName = "<input>"): Value =

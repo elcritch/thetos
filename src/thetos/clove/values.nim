@@ -2,12 +2,16 @@
 
 import std/[algorithm, hashes, strutils]
 import ../[triemap, trieset]
-import ./reader
-from ./bytecode import
-  CloveFunction, NativeFunction, ThreadSafeFunction, Value, ValueKind
+import ./[bytecode, reader]
 
 export reader, triemap, trieset
 export CloveFunction, NativeFunction, ThreadSafeFunction, Value, ValueKind
+
+proc hash*(fn: CloveFunction): Hash {.inline.} =
+  hash(fn.identity())
+
+proc `==`*(left, right: CloveFunction): bool {.inline.} =
+  left.identity() == right.identity()
 
 proc truthy*(value: Value): bool =
   ## Only nil and false are false in a conditional.
@@ -33,7 +37,7 @@ proc hash*(value: Value): Hash {.gcsafe.} =
     of ValueKind.Set:
       hash(value.members)
     of ValueKind.Function:
-      hash(cast[pointer](value.function))
+      hash(value.function)
     of ValueKind.Future:
       hash(cast[pointer](value.future))
   !$(hash(tag) !& payload)
@@ -108,8 +112,8 @@ proc `$`*(value: Value): string =
   of ValueKind.Builtin:
     result = "#<builtin " & $value.text & ">"
   of ValueKind.Function:
-    if value.function != nil and value.function.name.len > 0:
-      result = "#<fn " & $value.function.name & ">"
+    if not value.function.isEmpty and value.function[].name.len > 0:
+      result = "#<fn " & $value.function[].name & ">"
     else:
       result = "#<fn>"
   of ValueKind.Future:

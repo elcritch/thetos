@@ -1,5 +1,5 @@
 import std/unittest
-import thetos/clove/values
+import thetos/clove/evaluator
 
 proc integer(n: int64): Value =
   Value(kind: ValueKind.Integer, integer: n)
@@ -75,10 +75,10 @@ suite "Clove values":
     check readForms(printed)[0].text == text
 
   test "function equality uses identity and builtins compare by name":
-    let function =
-      Value(kind: ValueKind.Function, function: CloveFunction(name: "f".toImmStr()))
-    let other =
-      Value(kind: ValueKind.Function, function: CloveFunction(name: "f".toImmStr()))
+    var vm: Interpreter
+    discard vm.eval("(defn make [x] (fn f [] x))")
+    let function = vm.eval("(make 1)")
+    let other = vm.eval("(make 1)")
     let alias = function
     check function == alias
     check hash(function) == hash(alias)

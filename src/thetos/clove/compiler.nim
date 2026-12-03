@@ -1,16 +1,22 @@
 ## Lower Clove forms to opcodes, resolving lexical bindings to frame slots.
 
 import std/options
+import ../[box, immvec]
 import ./[bytecode, values]
 
 type Compiler = object
   code: FunctionCode
+  instructions: seq[Instruction]
   locals, captures: TrieMap[ImmStr, int]
   parent: ptr Compiler
 
 proc emit(c: var Compiler, opcode: Opcode, at: SourcePosition, operand = 0) =
-  c.code.instructions.add(Instruction(opcode: opcode, operand: operand))
+  c.instructions.add(Instruction(opcode: opcode, operand: operand))
   c.code.positions.add(at)
+
+proc finish(c: var Compiler): Box[FunctionCode] =
+  c.code.instructions = toImmVec(move(c.instructions))
+  box(move(c.code))
 
 proc emitConstant(
     c: var Compiler, at: SourcePosition, value: sink Value, opcode = opConstant
@@ -82,7 +88,7 @@ proc emitClosure(
   child.compileBody(forms, start, at)
   child.emit(opReturn, at)
   c.emit(opClosure, at, c.code.functions.len)
-  c.code.functions.add(child.code)
+  c.code.functions.add(child.finish())
 
 proc compileFunction(c: var Compiler, call: Form, paramIndex: int, name: ImmStr) =
   let at = call.span.start
@@ -161,17 +167,17 @@ proc compileCall(c: var Compiler, call: Form) =
     of "if":
       if c.checkArity(call, "if", 2, 3):
         c.compileForm(forms[1])
-        let branch = c.code.instructions.len
+        let branch = c.instructions.len
         c.emit(opJumpIfFalse, at)
         c.compileForm(forms[2])
-        let jump = c.code.instructions.len
+        let jump = c.instructions.len
         c.emit(opJump, at)
-        c.code.instructions[branch].operand = c.code.instructions.len
+        c.instructions[branch].operand = c.instructions.len
         if forms.len == 4:
           c.compileForm(forms[3])
         else:
           c.emitConstant(at, Value())
-        c.code.instructions[jump].operand = c.code.instructions.len
+        c.instructions[jump].operand = c.instructions.len
       return
     of "let":
       c.compileLet(call)
@@ -258,8 +264,8 @@ proc compileForm(c: var Compiler, form: Form, quoted = false) =
       c.compileForm(item, quoted)
       c.emit(opInclude, item.span.start)
 
-proc compile*(form: Form, sourceName: string): FunctionCode =
-  var c = Compiler(code: FunctionCode(sourceName: sourceName))
+proc compile*(form: Form, sourceName: string): Box[FunctionCode] =
+  var c = Compiler(code: FunctionCode(sourceName: sourceName.toImmStr()))
   c.compileForm(form)
   c.emit(opReturn, form.span.start)
-  c.code
+  c.finish()

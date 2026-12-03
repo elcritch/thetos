@@ -1,6 +1,6 @@
 ## Instructions and values shared by the Clove compiler and evaluator.
 
-import ../[triemap, trieset]
+import ../[box, immvec, triemap, trieset]
 import ./[futures, reader]
 
 type
@@ -36,15 +36,15 @@ type
     kind*: SlotKind
     index*: int
 
-  FunctionCode* = ref object
-    instructions*: seq[Instruction]
+  FunctionCode* = object
+    instructions*: ImmVec[Instruction]
     positions*: TrieVec[SourcePosition]
     constants*: TrieVec[Value]
-    functions*: TrieVec[FunctionCode]
+    functions*: TrieVec[Box[FunctionCode]]
     captures*: TrieVec[Slot] ## Slots to copy out of the enclosing frame.
     localCount*, arity*: int
     name*: ImmStr
-    sourceName*: string
+    sourceName*: ImmStr
 
   ValueKind* {.pure.} = enum
     Nil
@@ -82,8 +82,11 @@ type
     of ValueKind.Future:
       future*: FutureState[Value]
 
-  CloveFunction* = ref object
-    code*: FunctionCode
+  CloveFunction* = object
+    data: Box[ClosureData]
+
+  ClosureData* = object
+    code*: Box[FunctionCode]
     captures*: TrieVec[Value]
     name*: ImmStr
     callback*: NativeFunction
@@ -95,3 +98,16 @@ type
   ThreadSafeFunction* =
     proc(args: openArray[Value]): Value {.closure, gcsafe, raises: [CatchableError].}
     ## An embedded Nim function that can also run on workers.
+
+proc initCloveFunction*(data: sink ClosureData): CloveFunction =
+  CloveFunction(data: box(data))
+
+proc isEmpty*(fn: CloveFunction): bool {.inline.} =
+  fn.data.isEmpty
+
+proc `[]`*(fn: CloveFunction): lent ClosureData {.inline.} =
+  fn.data[]
+
+proc identity*(fn: CloveFunction): pointer {.inline.} =
+  if not fn.isEmpty:
+    result = cast[pointer](addr fn.data[])
