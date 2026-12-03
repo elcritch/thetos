@@ -71,6 +71,28 @@ doAssert $vm.eval("hits") == "[1 2]"
 An `EvalError` carries a source name and position. A function body keeps the
 source location from its definition when invoked from a later submission.
 
+Use `defineFunction` to expose a Nim closure as a function in a session. The
+closure receives the evaluated arguments and returns a `Value`. It can check
+arity and types and raise a catchable exception, which Clove reports as an
+`EvalError` at the call site.
+
+```nim
+import thetos/clove/clove
+
+proc addCounter(vm: var Interpreter) =
+  var count = 0'i64
+  vm.defineFunction("next-number", proc(args: openArray[Value]): Value =
+    if args.len != 0:
+      raise newException(ValueError, "next-number takes no arguments")
+    inc count
+    Value(kind: ValueKind.Integer, integer: count)
+  )
+
+var vm: Interpreter
+vm.addCounter()
+doAssert $vm.eval("[(next-number) (next-number)]") == "[1 2]"
+```
+
 Clove compiles each form into instructions for a stack VM. Local bindings use
 numbered slots, and closures share compiled function bodies and retain their own
 captured values. The VM uses Thetos vectors for compiled constants, source

@@ -82,3 +82,7 @@ type
     code*: FunctionCode
     captures*: TrieVec[Value]
     name*: ImmStr
+    callback*: NativeFunction
+
+  NativeFunction* = proc(args: openArray[Value]): Value {.closure.}
+    ## An embedded Nim function. The argument slice is borrowed for the call.

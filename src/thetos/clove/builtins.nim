@@ -9,7 +9,9 @@ const builtinNames* = [
   "rest", "nth", "str", "println",
 ]
 
-proc checkArity(name: string, count, minimum, maximum: int) =
+type BuiltinName = string | cstring
+
+proc checkArity(name: BuiltinName, count, minimum, maximum: int) =
   if count < minimum or count > maximum:
     let expected =
       if minimum == maximum:
@@ -19,16 +21,16 @@ proc checkArity(name: string, count, minimum, maximum: int) =
       else:
         $minimum & " to " & $maximum
     raise newException(
-      ValueError, name & " expected " & expected & " argument(s), got " & $count
+      ValueError, $name & " expected " & expected & " argument(s), got " & $count
     )
 
-proc asInteger(value: Value, name: string): int64 =
+proc asInteger(value: Value, name: BuiltinName): int64 =
   if value.kind != ValueKind.Integer:
-    raise newException(ValueError, name & " expected an integer, got " & $value.kind)
+    raise newException(ValueError, $name & " expected an integer, got " & $value.kind)
   value.integer
 
-proc overflow(name: string) {.noreturn.} =
-  raise newException(ValueError, name & " integer overflow")
+proc overflow(name: BuiltinName) {.noreturn.} =
+  raise newException(ValueError, $name & " integer overflow")
 
 proc add(a, b: int64): int64 =
   if (b > 0 and a > high(int64) - b) or (b < 0 and a < low(int64) - b):
@@ -49,7 +51,7 @@ proc multiply(a, b: int64): int64 =
       overflow("*")
   a * b
 
-proc compare(name: string, args: openArray[Value]): bool =
+proc compare(name: BuiltinName, args: openArray[Value]): bool =
   checkArity(name, args.len, 1, high(int))
   if name == "=":
     for i in 1 ..< args.len:
@@ -159,9 +161,9 @@ proc hasKey(collection, key: Value): bool =
   else:
     raise newException(ValueError, "contains? expected a map, set, vector, or string")
 
-proc associate(collection: Value, pairs: openArray[Value], name: string): Value =
+proc associate(collection: Value, pairs: openArray[Value], name: BuiltinName): Value =
   if pairs.len mod 2 != 0:
-    raise newException(ValueError, name & " expected key/value pairs")
+    raise newException(ValueError, $name & " expected key/value pairs")
   # A sink caller takes ownership on success. Keep partial edits local until then.
   var updated =
     if collection.kind == ValueKind.Nil:
@@ -176,13 +178,13 @@ proc associate(collection: Value, pairs: openArray[Value], name: string): Value 
     for i in countup(0, pairs.high, 2):
       let index = pairs[i].asInteger(name)
       if index < 0 or index > updated.elements.len:
-        raise newException(ValueError, name & " index out of bounds: " & $index)
+        raise newException(ValueError, $name & " index out of bounds: " & $index)
       if index == updated.elements.len:
         updated.elements.add(pairs[i + 1])
       else:
         updated.elements[int(index)] = pairs[i + 1]
   else:
-    raise newException(ValueError, name & " expected a map or vector")
+    raise newException(ValueError, $name & " expected a map or vector")
   move(updated)
 
 proc addMapEntry(entries: var TrieMap[Value, Value], entry: Value) =
@@ -231,7 +233,7 @@ proc conj(args: openArray[Value]): Value =
     raise newException(ValueError, "conj expected a collection")
   move(updated)
 
-proc callBuiltin*(name: string, args: openArray[Value]): Value =
+proc callBuiltin*(name: BuiltinName, args: openArray[Value]): Value =
   ## Apply a core function to evaluated arguments. Invalid calls raise ValueError.
   template arity(minimum, maximum: int) =
     checkArity(name, args.len, minimum, maximum)
@@ -306,7 +308,8 @@ proc callBuiltin*(name: string, args: openArray[Value]): Value =
       for i in 1 ..< args.len:
         updated.members.excl(args[i])
     else:
-      raise newException(ValueError, name & " cannot remove keys from " & $updated.kind)
+      raise
+        newException(ValueError, $name & " cannot remove keys from " & $updated.kind)
     result = move(updated)
   of "count":
     arity(1, 1)
@@ -351,4 +354,4 @@ proc callBuiltin*(name: string, args: openArray[Value]): Value =
     else:
       result = Value(kind: ValueKind.String, text: line.toImmStr)
   else:
-    raise newException(ValueError, "unknown core function " & name)
+    raise newException(ValueError, "unknown core function " & $name)

@@ -1,6 +1,6 @@
 ## Run Clove bytecode with a value stack and explicit call frames.
 
-import std/[options, strutils]
+import std/options
 import ./[builtins, bytecode, compiler, values]
 
 export values
@@ -19,10 +19,14 @@ type
     closure: CloveFunction
     pc, localBase: int
 
-proc fail(code: FunctionCode, pc: int, message: string) {.noreturn.} =
+proc fail(
+    code: FunctionCode, pc: int, message: string, cause: ref CatchableError = nil
+) {.noreturn.} =
   let at = code.positions[pc]
   let error = newException(
-    EvalError, code.sourceName & ":" & $at.line & ":" & $at.column & ": " & message
+    EvalError,
+    code.sourceName & ":" & $at.line & ":" & $at.column & ": " & message,
+    cause,
   )
   error.sourceName = code.sourceName
   error.position = at
@@ -43,17 +47,30 @@ proc resolve(vm: Interpreter, name: ImmStr, code: FunctionCode, pc: int): Value 
   let global = vm.globals.get(name)
   if global.isSome:
     return global.get()
-  var builtin = $name
-  builtin.removePrefix("clojure.core/")
-  if builtin in builtinNames:
-    return Value(kind: ValueKind.Builtin, text: builtin.toImmStr())
+  const prefix = "clojure.core/"
+  let builtin =
+    if name.startsWith(prefix):
+      name[prefix.len .. ^1]
+    else:
+      name
+  for candidate in builtinNames:
+    if builtin == candidate:
+      return Value(kind: ValueKind.Builtin, text: builtin)
   code.fail(pc, "unbound symbol '" & $name & "'")
 
 proc invoke(callee: Value, args: openArray[Value], code: FunctionCode, pc: int): Value =
   case callee.kind
+  of ValueKind.Function:
+    let fn = callee.function
+    if fn == nil or fn.callback == nil:
+      code.fail(pc, "cannot call a value of kind " & $callee.kind)
+    try:
+      result = fn.callback(args)
+    except CatchableError as error:
+      code.fail(pc, error.msg, error)
   of ValueKind.Builtin:
     try:
-      result = callBuiltin($callee.text, args)
+      result = callBuiltin(callee.text.toCString(), args)
     except ValueError as error:
       code.fail(pc, error.msg)
   of ValueKind.Keyword, ValueKind.Map:
@@ -125,7 +142,8 @@ proc run(vm: var Interpreter, code: FunctionCode): Value =
         frame.pc = operand
     of opCall:
       let base = stack.high - operand
-      let callee = stack[base]
+      # Retain the closure or produce the result before consuming the callee.
+      let callee {.cursor.} = stack[base]
       if callee.kind == ValueKind.Function and callee.function != nil and
           callee.function.code != nil:
         let fn = callee.function
@@ -149,8 +167,8 @@ proc run(vm: var Interpreter, code: FunctionCode): Value =
       else:
         let value =
           invoke(callee, stack.toOpenArray(base + 1, stack.high), frame.code, pc)
-        stack.setLen(base)
-        stack.add(value)
+        stack[base] = value
+        stack.setLen(base + 1)
     of opReturn:
       if callers.len == 0:
         return stack.pop()
@@ -175,6 +193,20 @@ proc run(vm: var Interpreter, code: FunctionCode): Value =
       stack[^1].members.incl(item)
     of opError:
       frame.code.fail(pc, $frame.code.constants[operand].text)
+
+proc defineFunction*(vm: var Interpreter, name: string, callback: NativeFunction) =
+  ## Bind a Nim closure as a Clove function in this session, replacing any existing binding.
+  ## The callback checks its arguments. Its catchable errors become `EvalError` at the call site.
+  ## Raise `ValueError` for a nil callback or a name that is not one unqualified symbol.
+  if callback == nil:
+    raise newException(ValueError, "function callback must be non-nil")
+  let forms = readForms(name)
+  if forms.len != 1 or not validBinding(forms[0]) or forms[0].text != name:
+    raise newException(ValueError, "function name must be an unqualified symbol")
+  let symbol = forms[0].text
+  vm.globals[symbol] = Value(
+    kind: ValueKind.Function, function: CloveFunction(name: symbol, callback: callback)
+  )
 
 proc eval*(vm: var Interpreter, form: Form, sourceName = "<input>"): Value =
   ## Compile and run a reader form, using its source position for errors.

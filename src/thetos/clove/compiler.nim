@@ -45,7 +45,7 @@ proc findSlot(c: var Compiler, name: ImmStr): Option[Slot] =
       c.captures[name] = index
       return some(Slot(kind: SlotKind.Capture, index: index))
 
-proc validBinding(form: Form): bool =
+proc validBinding*(form: Form): bool =
   form.kind == FormKind.Symbol and form.text != "&" and not form.text.contains('/')
 
 proc checkArity(

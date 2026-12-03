@@ -3,10 +3,10 @@
 import std/[algorithm, hashes, strutils]
 import ../[triemap, trieset]
 import ./reader
-from ./bytecode import CloveFunction, Value, ValueKind
+from ./bytecode import CloveFunction, NativeFunction, Value, ValueKind
 
 export reader, triemap, trieset
-export CloveFunction, Value, ValueKind
+export CloveFunction, NativeFunction, Value, ValueKind
 
 proc truthy*(value: Value): bool =
   ## Only nil and false are false in a conditional.

@@ -94,6 +94,55 @@ suite "Clove evaluator":
     check vm.eval("(def combine -) (apply-combine 5)").integer == 2
     check vm.eval("(list)").kind == ValueKind.List
 
+  test "registered Nim closures retain state and are first-class Clove functions":
+    proc defineCounter(vm: var Interpreter) =
+      var counter = 0'i64
+      vm.defineFunction(
+        "next-number",
+        proc(args: openArray[Value]): Value =
+          if args.len != 0:
+            raise newException(ValueError, "next-number takes no arguments")
+          inc counter
+          Value(kind: ValueKind.Integer, integer: counter),
+      )
+
+    var vm: Interpreter
+    vm.defineCounter()
+    discard vm.eval("(def saved next-number) (defn call-it [f] (f))")
+    check $vm.eval("[(call-it next-number) (saved) (= next-number saved)]") ==
+      "[1 2 true]"
+    check vm.eval("(defn next-number [] 42) (next-number)").integer == 42
+    check vm.eval("(saved)").integer == 3
+
+  test "host callback failures carry the Clove call site":
+    var vm: Interpreter
+    vm.defineFunction(
+      "fail-host",
+      proc(args: openArray[Value]): Value =
+        raise newException(IOError, "host unavailable"),
+    )
+    try:
+      discard vm.eval("(do (fail-host))", "host.clj")
+      check false
+    except EvalError as error:
+      check error.sourceName == "host.clj"
+      check error.position == SourcePosition(line: 1, column: 5, offset: 4)
+      check error.parent of IOError
+      check "host unavailable" in error.msg
+    check vm.eval("(+ 1 2)").integer == 3
+
+  test "registering a callback validates the function name and callback":
+    var vm: Interpreter
+    let callback: NativeFunction = proc(args: openArray[Value]): Value =
+      Value()
+    for name in ["", "a b", ":a", "foo/bar", "8", "a ; trailing input", "&"]:
+      expect ValueError:
+        vm.defineFunction(name, callback)
+    expect ValueError:
+      vm.defineFunction("valid-name", nil)
+    expect EvalError:
+      discard vm.eval("valid-name")
+
   test "a builtin receives all arguments without consuming surrounding operands":
     var vm: Interpreter
     let result = vm.eval("[:before (+" & repeat(" 1", 65) & ") :after]")
