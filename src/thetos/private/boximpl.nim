@@ -81,6 +81,15 @@ proc `[]`*[T](b: Box[T]): lent T {.inline, canRaise.} =
     raiseEmptyBox()
   b.node.value
 
+proc unsafeGet*[T](b: Box[T]): lent T {.inline.} =
+  ## The boxed value, without the empty check. `b` must not be empty: reading
+  ## an empty box dereferences nil.
+  ##
+  ## Unlike `[]`, this cannot raise, so hot loops that have already checked
+  ## `isEmpty` pay no exception bookkeeping, such as the thread-local error
+  ## flag that `--exceptions:goto` reads in every caller of a raising proc.
+  b.node.value
+
 proc get*[T](b: Box[T]): Option[T] =
   ## The boxed value, or `none` for an empty box.
   if b.isEmpty:

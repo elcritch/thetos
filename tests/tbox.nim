@@ -82,6 +82,16 @@ suite "Box":
     check not e.isEmpty
     check e[] == @[7]
 
+  test "unsafeGet borrows a non-empty value without copying":
+    let a = box(Holder(item: Counted(id: 1), label: "a"))
+    let b = a
+    copies = 0
+    check a.unsafeGet().label == "a"
+    check a.unsafeGet().item.id == 1
+    check unsafeAddr(a.unsafeGet()) == unsafeAddr(b.unsafeGet())
+    check unsafeAddr(a.unsafeGet()) == unsafeAddr(a[])
+    check copies == 0
+
   test "copyWith replaces fields and leaves the original":
     let a = box(Record(id: 1, name: "a"))
     let b = a.copyWith(name = "b")

@@ -660,6 +660,12 @@ the only owner and a single copy of the value when it is shared; an empty box
 starts from `default(T)`. Like any `var` access it must not be held across a
 copy of the same box.
 
+`unsafeGet` borrows the value like `[]` but skips the empty check, so it
+cannot raise. Use it in hot paths after checking `isEmpty`: a proc that can
+raise makes every caller check for errors, and under `--exceptions:goto` that
+check reads a thread-local flag. Reading an empty box with `unsafeGet`
+dereferences nil.
+
 `boxAccessors(T)` generates a getter on `Box[T]` for each field of the
 object type `T`, exported when the field is. Fields private to another
 module are skipped. Getters return `lent` references, except case-object
@@ -670,8 +676,8 @@ Every `copyWith` or `update` copies the whole value unless it can be moved, and
 `TrieMap` and the other thetos containers for large fields: they copy in
 O(1).
 
-API: `box`, `[]`, `get`, `getOrDefault`, `copyWith`, `update`, `updateIt`,
-`unbox`, `isEmpty`, `boxAccessors`, `==`, `hash`, `$`.
+API: `box`, `[]`, `unsafeGet`, `get`, `getOrDefault`, `mget`, `copyWith`,
+`update`, `updateIt`, `unbox`, `isEmpty`, `boxAccessors`, `==`, `hash`, `$`.
 
 ## Atom
 
