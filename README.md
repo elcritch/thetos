@@ -26,6 +26,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | `FlexVec[T]`    | `immer::flex_vector`       | relaxed radix-balanced (RRB) tree with tail |
 | `FlexDeque[T]`  | (no equivalent)            | `FlexVec` with a head buffer too            |
 | `Box[T]`        | `immer::box`               | refcounted immutable value                  |
+| `TrieRecord[T]` | (no equivalent)            | object fields stored sparsely in a `TrieMap` |
 | `ImmStr`        | (no equivalent)            | immutable string, O(1) copies               |
 | `FlexStr`       | `immer::flex_vector<char>` | persistent string (rope) on an RRB tree     |
 | `Atom[T]`       | `immer::atom`              | lock-free cell to publish new versions      |
@@ -678,6 +679,59 @@ O(1).
 
 API: `box`, `[]`, `unsafeGet`, `get`, `getOrDefault`, `mget`, `copyWith`,
 `update`, `updateIt`, `unbox`, `isEmpty`, `boxAccessors`, `==`, `hash`, `$`.
+
+## TrieRecord
+
+`TrieRecord[T]` stores the fields of an object type `T` as entries in a
+`TrieMap` rather than as a `T`. `declareTrieRecord(T)` generates a pure enum
+with one member per field (`ConfigField`), a case object for one field's
+value, and a getter and setter on `TrieRecord[T]` for each field, so a
+record reads and writes like the object. Copying a record is O(1), and
+setting a field copies one trie node rather than the whole object, which
+suits large objects that are copied often and changed a few fields at a
+time.
+
+```nim
+import thetos
+
+type Config* = object
+  name*: string
+  retries*: int = 3
+  verbose*: bool
+
+declareTrieRecord(Config)             # ConfigField, getters and setters
+
+var a = initTrieRecord[Config]()
+assert a.retries == 3 and a.len == 0  # defaults are not stored
+a.name = "prod"
+let b = a.copyWith(retries = 5)       # `a` is unchanged
+assert a.retries == 3 and b.retries == 5 and b.name == "prod"
+
+var c = b                             # O(1); shares every field
+c.retries = 3                         # back to the default: removed
+assert c.len == 1 and ConfigField.retries notin c
+
+for field in changes(a, b):           # fields that differ: retries
+  echo field
+assert b.toObject == Config(name: "prod", retries: 5)
+assert toTrieRecord(b.toObject) == b
+```
+
+A field missing from the map reads as its default: the default value given
+in `T`, or `default` of its type. Setting a field to its default removes it,
+so records with equal fields are `==` and hash alike whichever way they were
+built, and `len` counts the fields that differ from the defaults. Fields
+whose type has no `==` are always stored.
+
+Call `declareTrieRecord(T)` once, at top level, where every field of `T` is
+visible. `T` must be a non-generic object type without case branches;
+inherited fields are included. Getters and setters are exported when their
+field is. Getters return copies, so prefer thetos containers and `ImmStr`
+for large fields.
+
+API: `declareTrieRecord`, `initTrieRecord`, the field getters and setters,
+`copyWith`, `toTrieRecord`, `toObject`, `contains`, `del`, `len`, `keys`,
+`changes`, `==`, `hash`, `$`.
 
 ## Atom
 
