@@ -7,6 +7,9 @@ read-only collections, including nested collections. The writer encodes one
 image. Readers map it and can look up values and iterate without rebuilding
 the whole collection. A nested view keeps the same mapping alive.
 
+The [two-process example](../examples/shm/README.md) opens a named
+shared-memory object from a separate reader process.
+
 ```nim
 import std/[os, tempfiles]
 import thetos
