@@ -9,7 +9,7 @@ when defined(nimony):
 when cpuEndian != littleEndian:
   {.error: "thetos/shm/collections requires a little-endian host".}
 
-import std/[bitops, importutils, macros, options, typetraits]
+import std/[bitops, enumutils, importutils, macros, options, typetraits]
 when defined(windows):
   import std/winlean
 else:
@@ -25,7 +25,7 @@ import ./vecsnapshot {.all.}
 
 const
   imageMagic = "TSHM"
-  imageVersion = 1'u32
+  imageVersion = 2'u32
   imageHeaderSize = 24
   wordSize = sizeof(uint64)
 
@@ -102,40 +102,118 @@ func mixLayout(hash: var uint64, text: string) =
   for ch in text:
     hash = (hash xor uint64(ch)) * 1099511628211'u64
 
+func layoutKind[T](_: typedesc[T]): string =
+  # These tags describe the encoded type. Nim's name(T) can depend on which
+  # spelling of a transparent alias first instantiated a generic.
+  when T is TrieVec:
+    "TrieVec"
+  elif T is FlexVec:
+    "FlexVec"
+  elif T is FlexDeque:
+    "FlexDeque"
+  elif T is ImmVec:
+    "ImmVec"
+  elif T is TrieMap:
+    "TrieMap"
+  elif T is OrderedMap:
+    "OrderedMap"
+  elif T is SortedMap:
+    "SortedMap"
+  elif T is TrieSet:
+    "TrieSet"
+  elif T is SortedSet:
+    "SortedSet"
+  elif T is seq:
+    "seq"
+  elif T is array:
+    "array"
+  elif T is Option:
+    "Option"
+  elif T is range:
+    "range"
+  elif T is distinct:
+    "distinct"
+  elif T is OrdinalEnum:
+    "enum"
+  elif T is bool:
+    "bool"
+  elif T is char:
+    "char"
+  elif T is int:
+    "int"
+  elif T is uint:
+    "uint"
+  elif T is SomeSignedInt:
+    "signed"
+  elif T is SomeUnsignedInt:
+    "unsigned"
+  elif T is SomeFloat:
+    "float"
+  elif T is string:
+    "string"
+  elif T is ImmStr:
+    "ImmStr"
+  elif T is FlexStr:
+    "FlexStr"
+  elif T is tuple:
+    "tuple"
+  elif T is object:
+    "object"
+  else:
+    {.error: "unsupported snapshot value type".}
+
+func mixBound[T](hash: var uint64, value: T) =
+  when T is float32:
+    hash.mixLayout(uint64(cast[uint32](value)))
+  elif T is float64:
+    hash.mixLayout(cast[uint64](value))
+  elif T is SomeSignedInt:
+    hash.mixLayout(cast[uint64](int64(value)))
+  elif T is SomeUnsignedInt:
+    hash.mixLayout(uint64(value))
+  else:
+    hash.mixLayout(cast[uint64](int64(ord(value))))
+
 func addLayout[T](hash: var uint64, _: typedesc[T]) =
-  hash.mixLayout(name(T))
+  hash.mixLayout(layoutKind(T))
   hash.mixLayout(uint64(sizeof(T)))
   hash.mixLayout(uint64(alignof(T)))
   when T is Map:
     hash.addLayout(keyType(T))
     hash.addLayout(valueType(T))
+  elif T is array:
+    hash.mixLayout(uint64(len(T)))
+    hash.addLayout(typeof(low(T)))
+    hash.addLayout(itemType(T))
   elif T is Vector or T is Set:
     hash.addLayout(itemType(T))
   elif T is Option:
     hash.addLayout(optionType(T))
   elif T is range:
     hash.addLayout(rangeBase(T))
-    hash.mixLayout(repr(low(T)))
-    hash.mixLayout(repr(high(T)))
+    hash.mixBound(rangeBase(T)(low(T)))
+    hash.mixBound(rangeBase(T)(high(T)))
   elif T is distinct:
     static:
       doAssert supportsCopyMem(T), "snapshot distinct types must have trivial ownership"
     hash.addLayout(distinctBase(T))
   elif T is OrdinalEnum:
-    hash.mixLayout(cast[uint64](int64(ord(low(T)))))
+    hash.mixBound(low(T))
+    hash.mixBound(high(T))
     for member in low(T) .. high(T):
-      hash.mixLayout($member)
-  elif T is string or T is ImmStr or T is FlexStr or T is SomeNumber or T is bool or
-      T is char:
+      hash.mixLayout(symbolName(member))
+  elif T is ImmStr or T is FlexStr:
     discard
   elif T is tuple or T is object:
     when T is object:
       checkObject(T)
+    var count = 0
+    for field in fields(default(T)):
+      inc count
+    hash.mixLayout(uint64(count))
     for field, value in fieldPairs(default(T)):
       hash.mixLayout(field)
       hash.addLayout(typeof(value))
-  else:
-    {.error: "unsupported snapshot value type".}
 
 func snapshotLayoutHash*[T](_: typedesc[T], schema = 0'u64): uint64 =
   ## Returns the format and type fingerprint. Supply the same application
@@ -208,6 +286,13 @@ proc readIndex(view: ValueView, width: int, hashed = false): IndexView =
   )
   if count == 0 and result.payloadStart != view.span.stop:
     invalidSnapshot("invalid empty collection span")
+
+proc readCollectionIndex[T: Collection](view: ValueView, _: typedesc[T]): IndexView =
+  const width = when T is Map: 2 else: 1
+  result = view.readIndex(width, T is Hashed)
+  when T is array:
+    if result.count != len(T):
+      invalidSnapshot("snapshot array length differs from its type")
 
 proc wordOffset(index: IndexView, i: int): int {.inline.} =
   index.value.span.start + (1 + i) * wordSize
@@ -313,17 +398,15 @@ proc encode[T](data: var seq[byte], value: T) =
 
 proc decode[T](view: ValueView, _: typedesc[T]): T =
   when T is Map:
-    let index = view.readIndex(2, T is Hashed)
+    let index = view.readCollectionIndex(T)
     for i in 0 ..< index.count:
       let key = index.entry(i * 2).decode(keyType(T))
       let value = index.entry(i * 2 + 1).decode(valueType(T))
       result[key] = value
   elif T is Vector or T is Set:
-    let index = view.readIndex(1, T is Hashed)
+    let index = view.readCollectionIndex(T)
     type Item = itemType(T)
     when T is array:
-      if index.count != result.len:
-        invalidSnapshot("snapshot array length differs from its type")
       var i = 0
       for item in mitems(result):
         item = index.entry(i).decode(Item)
@@ -429,8 +512,13 @@ proc initView[T](mapping: sink Mapping, _: typedesc[T]): Snapshot[T] =
   let span = Span(start: imageHeaderSize, stop: mapping.mappedSize)
   when T is Collection:
     let view = ValueView(data: mapping.mappedBytes, span: span)
-    discard view.readIndex(when T is Map: 2 else: 1, T is Hashed)
+    discard view.readCollectionIndex(T)
   Snapshot[T](mapping: box(mapping), span: span)
+
+proc subview[T](mapping: Box[Mapping], child: ValueView, _: typedesc[T]): Snapshot[T] =
+  when T is array:
+    discard child.readCollectionIndex(T)
+  Snapshot[T](mapping: mapping, span: child.span)
 
 proc writeSnapshot*[T](file: SnapshotFile, value: T, schema = 0'u64) =
   ## Writes to a fresh, empty, exclusively held file or POSIX shared-memory
@@ -511,15 +599,16 @@ proc len*[T: Collection](snapshot: Snapshot[T]): int =
   if snapshot.mapping.isEmpty:
     0
   else:
-    snapshot.borrowedView.readIndex(when T is Map: 2 else: 1, T is Hashed).count
+    snapshot.borrowedView.readCollectionIndex(T).count
 
 proc viewAt*[T: Vector](snapshot: Snapshot[T], i: int): auto =
   ## Returns a mapped subview at the zero-based position `i`.
-  let count = snapshot.len
-  if i < 0 or i >= count:
-    raiseIndex(i, count)
-  let child = snapshot.borrowedView.readIndex(1).entry(i)
-  Snapshot[itemType(T)](mapping: snapshot.mapping, span: child.span)
+  if snapshot.mapping.isEmpty:
+    raiseIndex(i, 0)
+  let index = snapshot.borrowedView.readCollectionIndex(T)
+  if i < 0 or i >= index.count:
+    raiseIndex(i, index.count)
+  subview(snapshot.mapping, index.entry(i), itemType(T))
 
 proc `[]`*[T: Vector](snapshot: Snapshot[T], i: int): auto =
   ## Reads an element at the zero-based position `i`.
@@ -559,7 +648,7 @@ proc locate[K](index: IndexView, key: K, sorted: static bool): int =
 proc findKey[T: Map](snapshot: Snapshot[T], key: keyType(T)): int =
   if snapshot.mapping.isEmpty:
     return -1
-  snapshot.borrowedView.readIndex(2, T is Hashed).locate(key, T is SortedMap)
+  snapshot.borrowedView.readCollectionIndex(T).locate(key, T is SortedMap)
 
 proc contains*[T: Map](snapshot: Snapshot[T], key: keyType(T)): bool =
   ## Checks for a key without decoding its value.
@@ -570,7 +659,7 @@ proc contains*[T: Set](snapshot: Snapshot[T], item: itemType(T)): bool =
   ## Checks whether an element is present in the mapped set.
   let keep = `=dup`(snapshot)
   not keep.mapping.isEmpty and
-    keep.borrowedView.readIndex(1, T is Hashed).locate(item, T is SortedSet) >= 0
+    keep.borrowedView.readCollectionIndex(T).locate(item, T is SortedSet) >= 0
 
 proc viewAt*[T: Map](snapshot: Snapshot[T], key: keyType(T)): auto =
   ## Returns a mapped subview for the key. Raises `KeyError` when it is missing.
@@ -578,8 +667,8 @@ proc viewAt*[T: Map](snapshot: Snapshot[T], key: keyType(T)): auto =
   let i = keep.findKey(key)
   if i < 0:
     raiseKeyError(key)
-  let child = keep.borrowedView.readIndex(2, T is Hashed).entry(i * 2 + 1)
-  Snapshot[valueType(T)](mapping: keep.mapping, span: child.span)
+  let child = keep.borrowedView.readCollectionIndex(T).entry(i * 2 + 1)
+  subview(keep.mapping, child, valueType(T))
 
 proc `[]`*[T: Map](snapshot: Snapshot[T], key: keyType(T)): auto =
   ## Reads the value for a key. Raises `KeyError` when the key is missing.
@@ -589,7 +678,7 @@ iterator items*[T: Vector | Set](snapshot: Snapshot[T]): auto =
   ## Reads elements in the original collection's iteration order.
   let keep = `=dup`(snapshot)
   if not keep.mapping.isEmpty:
-    let index = keep.borrowedView.readIndex(1, T is Hashed)
+    let index = keep.borrowedView.readCollectionIndex(T)
     for i in 0 ..< index.count:
       yield index.entry(i).decode(itemType(T))
 
@@ -604,7 +693,7 @@ iterator pairs*[T: Map](snapshot: Snapshot[T]): auto =
   ## Reads pairs in the original map's iteration order.
   let keep = `=dup`(snapshot)
   if not keep.mapping.isEmpty:
-    let index = keep.borrowedView.readIndex(2, T is Hashed)
+    let index = keep.borrowedView.readCollectionIndex(T)
     for i in 0 ..< index.count:
       yield (
         index.entry(i * 2).decode(keyType(T)),
@@ -615,6 +704,6 @@ iterator keys*[T: Map](snapshot: Snapshot[T]): auto =
   ## Reads keys without materializing values.
   let keep = `=dup`(snapshot)
   if not keep.mapping.isEmpty:
-    let index = keep.borrowedView.readIndex(2, T is Hashed)
+    let index = keep.borrowedView.readCollectionIndex(T)
     for i in 0 ..< index.count:
       yield index.entry(i * 2).decode(keyType(T))

@@ -57,18 +57,21 @@ bytes and size fixed while readers hold views. Use a fresh backing object
 for each version.
 
 The header carries a version, the image byte length, and a fingerprint of
-the value type, including field names, sizes, and alignments. Pass the same
-application schema hash to readers and writers to track constraints beyond
-the type layout. Map and set keys must use the same deterministic hash,
-equality, and ordering in all processes as applicable. Readers check the
-header and extent on open and check offsets as they access values. Type or
-schema mismatches and invalid data encountered during a read raise `ValueError`.
+the encoded type. The fingerprint includes scalar kinds, collection kinds,
+array bounds, field layouts, sizes, and alignments. Transparent type aliases
+share the same fingerprint. Pass the same application schema hash to readers
+and writers to track constraints beyond the encoded layout. Map and set keys
+must use the same deterministic hash, equality, and ordering in all processes
+as applicable. Readers check the header and extent on open, validate a
+fixed array's count before exposing its view, and check offsets as they
+access values. Mismatches and invalid data raise `ValueError`.
 
-Version 1 starts with `TSHM`, a uint32 version, a uint64 fingerprint, and a
+Version 2 starts with `TSHM`, a uint32 version, a uint64 fingerprint, and a
 uint64 image length. Collection values contain a count and image-relative
 offsets to their elements. Maps store an offset for each key and each value.
 Hash maps and sets also store a table of entry indices. All of these fields
-use little-endian integers.
+use little-endian integers. Republish typed version 1 snapshots from their
+original collections to use the canonical fingerprint.
 
 ## Fixed-width uint32 vectors
 

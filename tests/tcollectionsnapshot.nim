@@ -63,6 +63,18 @@ when (defined(posix) or defined(windows)) and cpuEndian == littleEndian:
       writeSnapshot(nativeHandle(file), value)
       result = openSnapshot(nativeHandle(file), T)
 
+  proc imageBytes[T](value: T): string =
+    withTempFile(file, path):
+      writeSnapshot(nativeHandle(file), value)
+      result = readFile(path)
+
+  proc writeAs[T, Layout](file: File, value: T, _: typedesc[Layout]) =
+    var bytes = imageBytes(value)
+    let fingerprint = snapshotLayoutHash(Layout)
+    copyMem(addr bytes[8], addr fingerprint, sizeof(fingerprint))
+    file.write(bytes)
+    file.flushFile()
+
   proc checkCatalog(snapshot: Snapshot[Catalog]) =
     doAssert snapshot.len == 2
     doAssert "rows" in snapshot and "absent" notin snapshot
@@ -180,6 +192,43 @@ when (defined(posix) or defined(windows)) and cpuEndian == littleEndian:
       check not compiles(snapshotLayoutHash(TrieVec[RawPointer]))
       check not compiles(snapshotLayoutHash(TrieVec[Variant]))
       check not compiles(snapshotLayoutHash(TrieVec[ref int]))
+
+    test "the layout fingerprint describes scalar, collection and field shapes":
+      type
+        Separate = tuple[x: tuple[a: int], y: int]
+        Nested = tuple[x: tuple[a, y: int]]
+
+      check snapshotLayoutHash(int64) != snapshotLayoutHash(float64)
+      check snapshotLayoutHash(int64) != snapshotLayoutHash(uint64)
+      check snapshotLayoutHash(TrieVec[int]) != snapshotLayoutHash(FlexVec[int])
+      check snapshotLayoutHash(array[3, int]) != snapshotLayoutHash(array[1 .. 3, int])
+      check snapshotLayoutHash(Separate) != snapshotLayoutHash(Nested)
+
+    test "legacy typed fingerprints are rejected before creating a view":
+      withTempFile(file, path):
+        var image = imageBytes(toTrieVec([23]))
+        image[4] = '\x01'
+        file.write(image)
+        file.flushFile()
+        expect ValueError:
+          discard openSnapshot(nativeHandle(file), TrieVec[int])
+
+    test "root and nested array views reject counts inconsistent with their type":
+      type Pair = array[2, int]
+      withTempFile(file, path):
+        writeAs(file, [1, 2, 3], Pair)
+        expect ValueError:
+          discard openSnapshot(nativeHandle(file), Pair)
+      withTempFile(file, path):
+        writeAs(file, toTrieVec([[1, 2, 3]]), TrieVec[Pair])
+        let snapshot = openSnapshot(nativeHandle(file), TrieVec[Pair])
+        expect ValueError:
+          discard snapshot.viewAt(0)
+      withTempFile(file, path):
+        writeAs(file, toTrieMap({"row": [1, 2, 3]}), TrieMap[string, Pair])
+        let snapshot = openSnapshot(nativeHandle(file), TrieMap[string, Pair])
+        expect ValueError:
+          discard snapshot.viewAt("row")
 
     test "truncated input and out-of-bounds nested offsets are rejected":
       var bytes: string

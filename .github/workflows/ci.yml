@@ -130,7 +130,7 @@ jobs:
         shell: pwsh
         run: |
           gcc --version
-          foreach ($test in @("tests/tvecsnapshot.nim", "tests/tcollectionsnapshot.nim")) {
+          foreach ($test in @("tests/tvecsnapshot.nim", "tests/tcollectionsnapshot.nim", "tests/tcollectionschema.nim")) {
             nim c -r --cc:gcc --skipParentCfg --threads:on --mm:arc -d:release $test
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
