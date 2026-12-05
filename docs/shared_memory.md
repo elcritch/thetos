@@ -1,5 +1,74 @@
 # Shared memory
 
+## Typed collections
+
+On little-endian Nim 2 hosts, `thetos/shm/collections` shares complete
+read-only collections, including nested collections. The writer encodes one
+image. Readers map it and can look up values and iterate without rebuilding
+the whole collection. A nested view keeps the same mapping alive.
+
+```nim
+import std/[os, tempfiles]
+import thetos
+import thetos/shm/collections
+
+type Catalog = OrderedMap[string, TrieVec[int]]
+
+let rows = block:
+  let (file, path) = createTempFile("thetos-", ".snapshot")
+  defer:
+    close(file)
+    removeFile(path)
+  let fd = getFileHandle(file) # POSIX
+  writeSnapshot(fd, toOrderedMap({"row": toTrieVec([3, 5, 8])}), schema = 1)
+  let catalog = openSnapshot(fd, Catalog, schema = 1)
+  catalog.viewAt("row")
+
+assert rows.len == 3 and rows[1] == 5
+assert rows.toValue == toTrieVec([3, 5, 8])
+```
+
+Use `viewAt` with a map key or vector position to keep a mapped subview.
+`[]` reads one value into the receiving process. Use `toValue` to materialize
+a whole snapshot or subview as an ordinary value. Snapshots preserve
+vector positions, ordered-map insertion order, and sorted iteration order.
+Vector indexing takes O(1) plus the cost of reading the element. Hash lookups
+take expected O(1) probes and sorted lookups take O(log n) comparisons. Writing
+uses memory proportional to the image size and encodes each occurrence of a value.
+
+Supported collections are `TrieVec`, `FlexVec`, `FlexDeque`, `ImmVec`,
+`TrieMap`, `OrderedMap`, `SortedMap`, `TrieSet`, and `SortedSet`.
+Elements can be any of these collections, ordinary strings, `ImmStr`,
+`FlexStr`, sequences, arrays, tuples, options, numbers, booleans, characters,
+enums without gaps, and plain objects with trivial ownership. Plain objects
+must have a valid default and have no inheritance or variant fields.
+
+On POSIX, pass a file descriptor or a `shm_open` descriptor to
+`writeSnapshot` and `openSnapshot`. On Windows, pass a native file handle
+or use `createSnapshotMapping` and `openSnapshotMapping` for pagefile-backed
+shared memory. The file APIs borrow their handles and preserve their positions.
+Close the pagefile mapping handle returned by `createSnapshotMapping` with
+`CloseHandle`. Readers can open a mapping by handle or name. As with the
+uint32 format below, publish only after the write succeeds and keep the backing
+bytes and size fixed while readers hold views. Use a fresh backing object
+for each version.
+
+The header carries a version, the image byte length, and a fingerprint of
+the value type, including field names, sizes, and alignments. Pass the same
+application schema hash to readers and writers to track constraints beyond
+the type layout. Map and set keys must use the same deterministic hash,
+equality, and ordering in all processes as applicable. Readers check the
+header and extent on open and check offsets as they access values. Type or
+schema mismatches and invalid data encountered during a read raise `ValueError`.
+
+Version 1 starts with `TSHM`, a uint32 version, a uint64 fingerprint, and a
+uint64 image length. Collection values contain a count and image-relative
+offsets to their elements. Maps store an offset for each key and each value.
+Hash maps and sets also store a table of entry indices. All of these fields
+use little-endian integers.
+
+## Fixed-width uint32 vectors
+
 The experimental `thetos/shm/vecsnapshot` API shares a `TrieVec[uint32]`
 through a file or shared-memory object on POSIX and Windows. A reader can
 map the snapshot in O(1) time and read individual values by index. Writing

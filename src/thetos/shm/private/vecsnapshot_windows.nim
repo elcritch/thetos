@@ -60,28 +60,26 @@ proc writeAll(file: Handle, data: Bytes, size: int) {.canRaise.} =
   while offset < size:
     var written = 0'i32
     if int32(
-      writeFile(file, addr data[offset], int32(size - offset), addr written, nil)
+      writeFile(
+        file,
+        addr data[offset],
+        int32(min(size - offset, int(high(int32)))),
+        addr written,
+        nil,
+      )
     ) == 0:
       raiseOSError(osLastError())
     if written == 0:
       raiseOSError(OSErrorCode(errorWriteFault), "empty write to snapshot destination")
     offset += int(written)
 
-proc writeUint32Snapshot*(file: Handle, values: TrieVec[uint32]) {.canRaise.} =
-  ## Writes a snapshot to a fresh, exclusively held, empty file opened for
-  ## synchronous writing. Borrows the Win32 handle and preserves its position.
-  ## Checks writeback before returning. Discard the destination on failure.
-  ## Raises `ValueError` for a nonempty destination or unrepresentable length,
-  ## and `OSError` for system call failures.
+template writeSnapshotFile(file, writeData: untyped) =
   if fileSize(file) != 0:
     invalidSnapshot("snapshot destination must be empty")
-  let count = uint64(values.len)
-  discard snapshotSize(count)
   let position = seekFile(file, 0, fileCurrent)
   discard seekFile(file, 0, FILE_BEGIN)
   try:
-    for data, size in encodedChunks(values, count):
-      writeAll(file, data, size)
+    writeData
     if int32(flushFileBuffers(file)) == 0:
       raiseOSError(osLastError())
   except:
@@ -94,6 +92,18 @@ proc writeUint32Snapshot*(file: Handle, values: TrieVec[uint32]) {.canRaise.} =
     raise
   discard seekFile(file, position, FILE_BEGIN)
 
+proc writeUint32Snapshot*(file: Handle, values: TrieVec[uint32]) {.canRaise.} =
+  ## Writes a snapshot to a fresh, exclusively held, empty file opened for
+  ## synchronous writing. Borrows the Win32 handle and preserves its position.
+  ## Checks writeback before returning. Discard the destination on failure.
+  ## Raises `ValueError` for a nonempty destination or unrepresentable length,
+  ## and `OSError` for system call failures.
+  let count = uint64(values.len)
+  discard snapshotSize(count)
+  writeSnapshotFile(file):
+    for data, size in encodedChunks(values, count):
+      writeAll(file, data, size)
+
 proc openSnapshotView(mapping: Handle, available: int64): Uint32Snapshot {.canRaise.} =
   let header = mapView(mapping, headerSize, FILE_MAP_READ)
   let count = readCount(header.data)
@@ -105,32 +115,27 @@ proc openSnapshotView(mapping: Handle, available: int64): Uint32Snapshot {.canRa
   else:
     result = default(Uint32Snapshot)
 
-proc openUint32Snapshot*(file: Handle): Uint32Snapshot {.canRaise.} =
-  ## Validates and maps an immutable snapshot from a readable Win32 file handle.
-  ## Borrows the handle without seeking. It can be closed immediately afterward.
-  ## Raises `ValueError` for invalid bytes and `OSError` for system call failures.
-  let available = fileSize(file)
-  if available < headerSize:
-    invalidSnapshot("truncated vector snapshot header")
-  let mapping = createFileMappingW(file, nil, PAGE_READONLY, 0, 0, nil)
+template openSnapshotFile(file, minimum, readData: untyped): untyped =
+  let available {.inject.} = fileSize(file)
+  if available < minimum:
+    invalidSnapshot("truncated snapshot header")
+  let mapping {.inject.} = createFileMappingW(file, nil, PAGE_READONLY, 0, 0, nil)
   if cast[int](mapping) == 0:
     raiseOSError(osLastError())
   defer:
     discard closeHandle(mapping)
-  openSnapshotView(mapping, available)
+  readData
 
-proc createUint32SnapshotMapping*(
-    values: TrieVec[uint32], name = ""
-): Handle {.canRaise.} =
-  ## Creates a pagefile-backed snapshot and returns an owned, read-only Win32
-  ## mapping handle. The caller must close it with `CloseHandle`. An empty name
-  ## creates an unnamed mapping that can be shared with `DuplicateHandle`.
-  ## Publish the handle or name only after success. An existing name raises
-  ## `OSError` and leaves that mapping intact.
+proc openUint32Snapshot*(file: Handle): Uint32Snapshot {.canRaise.} =
+  ## Validates and maps an immutable snapshot from a readable Win32 file handle.
+  ## Borrows the handle without seeking. It can be closed immediately afterward.
+  ## Raises `ValueError` for invalid bytes and `OSError` for system call failures.
+  openSnapshotFile(file, headerSize):
+    openSnapshotView(mapping, available)
+
+template createSnapshotMapping(size, name, writeData: untyped): untyped =
   if '\0' in name:
     invalidSnapshot("snapshot mapping name contains a NUL")
-  let count = uint64(values.len)
-  let size = snapshotSize(count)
   let wideName = wideSnapshotName(name)
   let nativeName = toWideCString(wideName)
   var namePtr: pointer = nil
@@ -153,8 +158,8 @@ proc createUint32SnapshotMapping*(
   if error == OSErrorCode(errorAlreadyExists):
     raiseOSError(error)
   block:
-    let view = mapView(mapping, size, FILE_MAP_WRITE)
-    writeMappedSnapshot(view, values, count)
+    let view {.inject.} = mapView(mapping, size, FILE_MAP_WRITE)
+    writeData
   let process = getCurrentProcess()
   result = cast[Handle](0)
   when defined(nimony):
@@ -166,6 +171,19 @@ proc createUint32SnapshotMapping*(
   if int32(duplicated) == 0:
     raiseOSError(osLastError())
 
+proc createUint32SnapshotMapping*(
+    values: TrieVec[uint32], name = ""
+): Handle {.canRaise.} =
+  ## Creates a pagefile-backed snapshot and returns an owned, read-only Win32
+  ## mapping handle. The caller must close it with `CloseHandle`. An empty name
+  ## creates an unnamed mapping that can be shared with `DuplicateHandle`.
+  ## Publish the handle or name only after success. An existing name raises
+  ## `OSError` and leaves that mapping intact.
+  let count = uint64(values.len)
+  let size = snapshotSize(count)
+  createSnapshotMapping(size, name):
+    writeMappedSnapshot(view, values, count)
+
 proc openUint32SnapshotMapping*(mapping: Handle): Uint32Snapshot {.canRaise.} =
   ## Validates and opens a committed, immutable Win32 pagefile-backed mapping.
   ## Borrows the mapping handle, which can be closed immediately afterward. Raises
@@ -173,15 +191,20 @@ proc openUint32SnapshotMapping*(mapping: Handle): Uint32Snapshot {.canRaise.} =
   # Win32 bounds the requested view by the mapping's page-rounded extent.
   openSnapshotView(mapping, high(int64))
 
-proc openUint32SnapshotMapping*(name: string): Uint32Snapshot {.canRaise.} =
-  ## Opens a published mapping by name with read-only access. The publishing
-  ## process must keep a handle or view alive until the reader opens it.
+template withNamedSnapshotMapping(name, readData: untyped): untyped =
   if name.len == 0 or '\0' in name:
     invalidSnapshot("expected a nonempty snapshot mapping name without NUL")
   let wideName = wideSnapshotName(name)
-  let mapping = openFileMappingW(FILE_MAP_READ, WINBOOL(0), toWideCString(wideName))
+  let mapping {.inject.} =
+    openFileMappingW(FILE_MAP_READ, WINBOOL(0), toWideCString(wideName))
   if cast[int](mapping) == 0:
     raiseOSError(osLastError())
   defer:
     discard closeHandle(mapping)
-  openUint32SnapshotMapping(mapping)
+  readData
+
+proc openUint32SnapshotMapping*(name: string): Uint32Snapshot {.canRaise.} =
+  ## Opens a published mapping by name with read-only access. The publishing
+  ## process must keep a handle or view alive until the reader opens it.
+  withNamedSnapshotMapping(name):
+    openUint32SnapshotMapping(mapping)
