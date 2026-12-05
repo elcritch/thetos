@@ -1,8 +1,14 @@
 # Share a collection between two processes
 
-[producer.nim](producer.nim) publishes an `OrderedMap[string, TrieVec[int]]`.
-[reader.nim](reader.nim) opens it by name and keeps a mapped view of one
-station's readings after releasing the outer map.
+[producer.nim](producer.nim) publishes four versions of a
+`TrieMap[string, TrieVec[int]]`, one second apart. Each version has its own
+immutable shared-memory object. The producer adds its name to a temporary
+announcement file after the snapshot is ready.
+
+[reader.nim](reader.nim) follows the announcement file and opens each
+snapshot in order. It reads the station values from shared memory and
+materializes the map to compare it with the previous version using
+`TrieMap.diff`.
 
 Build both programs from the repository root with Nim 2.
 
@@ -11,30 +17,37 @@ nim c examples/shm/producer.nim
 nim c examples/shm/reader.nim
 ```
 
-In the first terminal, start the producer and leave it waiting.
+In the first terminal, start the producer.
 
 ```sh
 ./examples/shm/producer
 ```
 
-In a second terminal, pass the name printed by the producer. For example,
-if it printed `Published /thetos-catalog-12345`, run the following command.
+In a second terminal, pass the path printed after `Announcement file`.
+The reader catches up if the producer has already published updates.
 
 ```sh
-./examples/shm/reader /thetos-catalog-12345
+./examples/shm/reader "/tmp/thetos-catalog-example.txt"
 ```
 
 ```text
-Mapped 2 stations
-North readings 3 5 8
-Latest north reading 8
+Generation 1
+  north [3, 5, 8]
+  south [2, 4]
+Generation 2
+  north [3, 5, 8, 13]
+  south [2, 4]
+Diff
+  changed north [3, 5, 8] -> [3, 5, 8, 13]
 ```
 
-On Windows, add `--cc:gcc` to both build commands to use MinGW. Run
-`examples\shm\producer.exe` and pass the name it prints to
-`examples\shm\reader.exe`, such as `Local\thetos-catalog-12345`.
+The third version adds the west station, and the fourth removes the south
+station. The reader exits after it prints the last version.
 
-Press Enter in the producer after the reader finishes. The producer
-unlinks its POSIX shared-memory name or closes its Windows mapping handle.
-Both processes use the same collection type and schema hash.
+On Windows, add `--cc:gcc` to both build commands to use MinGW. Run
+`examples\shm\producer.exe` and pass the printed path in quotes to
+`examples\shm\reader.exe`.
+
+Press Enter in the producer after the reader finishes to release all four
+snapshots and remove the announcement file.
 [Shared memory guide](../../docs/shared_memory.md)
