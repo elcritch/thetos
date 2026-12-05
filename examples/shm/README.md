@@ -1,7 +1,7 @@
 # Share a collection between two processes
 
-[producer.nim](producer.nim) publishes four versions of a
-`TrieMap[string, TrieVec[int]]`, one second apart. Each version has its own
+[producer.nim](producer.nim) publishes a new `TrieMap[string, TrieVec[int]]`
+snapshot every second until you press Enter. Each version has its own
 immutable shared-memory object. The producer adds its name to a temporary
 announcement file after the snapshot is ready.
 
@@ -24,7 +24,8 @@ In the first terminal, start the producer.
 ```
 
 In a second terminal, pass the path printed after `Announcement file`.
-The reader catches up if the producer has already published updates.
+The producer retains the latest eight snapshots, so a reader that starts
+late catches up with those versions.
 
 ```sh
 ./examples/shm/reader "/tmp/thetos-catalog-example.txt"
@@ -37,17 +38,18 @@ Generation 1
 Generation 2
   north [3, 5, 8, 13]
   south [2, 4]
-Diff
+Diff from generation 1
   changed north [3, 5, 8] -> [3, 5, 8, 13]
 ```
 
 The third version adds the west station, and the fourth removes the south
-station. The reader exits after it prints the last version.
+station. The producer then adds a new north reading each second.
 
 On Windows, add `--cc:gcc` to both build commands to use MinGW. Run
 `examples\shm\producer.exe` and pass the printed path in quotes to
 `examples\shm\reader.exe`.
 
-Press Enter in the producer after the reader finishes to release all four
-snapshots and remove the announcement file.
+Press Enter in the producer to stop publishing. The reader prints any
+remaining snapshots and exits. The producer then releases the snapshots
+and removes the announcement file.
 [Shared memory guide](../../docs/shared_memory.md)
