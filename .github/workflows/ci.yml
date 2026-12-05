@@ -58,7 +58,7 @@ jobs:
         run: atlas-run tests --only-errors -- $NIM_ARGS
 
       - name: Run container tests with --threads:off
-        run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tjsonutils tpriorityqueue ttrierecord -- $NIM_ARGS --threads:off
+        run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tjsonutils tpriorityqueue ttrierecord tcollectionsnapshot -- $NIM_ARGS --threads:off
 
       - name: Run container tests against thetos/local
         run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tpriorityqueue -- $NIM_ARGS -d:thetosTestLocal
@@ -130,7 +130,10 @@ jobs:
         shell: pwsh
         run: |
           gcc --version
-          nim c -r --cc:gcc --skipParentCfg --threads:on --mm:arc -d:release tests/tvecsnapshot.nim
+          foreach ($test in @("tests/tvecsnapshot.nim", "tests/tcollectionsnapshot.nim", "tests/tcollectionschema.nim")) {
+            nim c -r --cc:gcc --skipParentCfg --threads:on --mm:arc -d:release $test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Run Windows lock tests with MinGW
         shell: pwsh
