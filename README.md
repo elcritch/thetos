@@ -760,8 +760,9 @@ each field `b` sets. Field types without `==` never compare equal to their
 defaults.
 
 Call `declareTrieRecord(T)` once, at top level, where every field of `T` is
-visible. `T` must be a non-generic object type without case branches;
-inherited fields are included. Getters and setters are exported when their
+visible. `T` must be a non-generic object type without case branches or
+`when` sections, and no field may be named `hash` or `toObject`; inherited
+fields are included. Getters and setters are exported when their
 field is. Getters return copies; use `withValue` to read a large field
 without copying it.
 

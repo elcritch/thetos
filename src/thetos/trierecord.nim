@@ -220,7 +220,11 @@ macro copyWith*(r: TrieRecord, args: varargs[untyped]): untyped =
   for arg in args:
     if arg.kind != nnkExprEqExpr:
       error("`copyWith` takes `field = value` arguments", arg)
-    body.add newAssignment(newDotExpr(value, arg[0]), arg[1])
+    if arg[0].kind != nnkIdent:
+      error("`copyWith` takes `field = value` arguments", arg)
+    # An explicit setter call: `record.map = x` could name `TrieRecord`'s own
+    # field.
+    body.add newCall(nnkAccQuoted.newTree(arg[0], ident"="), value, arg[1])
   body.add value
   result = newBlockStmt(body)
 
@@ -303,7 +307,8 @@ macro declareTrieRecord*(T: typedesc): untyped =
   ##   `toObject(r: TrieRecord[T])`
   ##
   ## Call it once per type, at top level, where every field of `T` is
-  ## visible. `T` must not be generic, a `ref` type or a case object;
+  ## visible. `T` must not be generic, a `ref` type, a case object or have
+  ## `when` sections, and no field may be named `hash` or `toObject`;
   ## inherited fields are included. Field types need `==` and `hash` for the
   ## record's `==` and `hash`. A field whose type has no `==` never compares
   ## equal to its default, so setting it always counts for `==`.
@@ -324,6 +329,17 @@ macro declareTrieRecord*(T: typedesc): untyped =
   recordFields(typ, fields)
   if fields.len == 0:
     error("`declareTrieRecord` needs an object type with fields", T)
+  for field in fields.mitems:
+    # A getter with these names would break hashing or `toObject`.
+    if field.name.eqIdent("hash") or field.name.eqIdent("toObject"):
+      error(
+        "`declareTrieRecord` cannot generate an accessor for field `" & $field.name &
+          "`; rename it",
+        T,
+      )
+    if field.typ.kind == nnkEmpty: # `retries = 3`: the type is inferred
+      field.typ =
+        newCall(ident"typeof", newDotExpr(newCall(ident"default", T), field.name))
   if fields.len > 256:
     error("`declareTrieRecord` supports at most 256 fields", T)
 

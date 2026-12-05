@@ -33,6 +33,16 @@ type
     map: int # the name of `TrieRecord`'s own field
     keys: string
 
+  Inferred = object
+    retries = 3
+    label = "x"
+
+  Hashed = object
+    hash: string
+
+  Converted = object
+    toObject: int
+
   Conditional = object
     first: int
     when sizeof(int) > 0:
@@ -63,6 +73,7 @@ declareTrieRecord(Counter)
 declareTrieRecord(Tagged)
 declareTrieRecord(NoEq)
 declareTrieRecord(Mapped)
+declareTrieRecord(Inferred)
 
 proc fieldSet[T](r: TrieRecord[T]): auto =
   var fields: seq[trieRecordKey(T)]
@@ -232,6 +243,13 @@ suite "TrieRecord":
     check m.map == 3 and m.keys == "k"
     check m.toObject == Mapped(map: 3, keys: "k")
     check toTrieRecord(Mapped(map: 4)).map == 4
+    check initTrieRecord[Mapped]().copyWith(map = 5, keys = "j").map == 5
+
+  test "fields with inferred types":
+    var r = initTrieRecord[Inferred]()
+    check r.retries == 3 and r.label == "x"
+    r.retries = 4
+    check r.toObject == Inferred(retries: 4, label: "x")
 
   test "fields without == are stored and never equal their default":
     proc twice(x: int): int =
@@ -270,5 +288,7 @@ suite "TrieRecord":
     check not compiles(declareTrieRecord(int))
     check not compiles(declareTrieRecord(Variant))
     check not compiles(declareTrieRecord(Conditional))
+    check not compiles(declareTrieRecord(Hashed))
+    check not compiles(declareTrieRecord(Converted))
     check not compiles(declareTrieRecord(ref Config))
     check not compiles(initTrieRecord[Undeclared]().len)
