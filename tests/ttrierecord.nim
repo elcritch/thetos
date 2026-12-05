@@ -7,19 +7,36 @@ type
     low
     high
 
+  Tracked = object ## Counts copies, to check `withValue` borrows.
+    id: int
+
   Config = object
     name: string
     retries: int = 3
     level: Level = high
     limits: TrieVec[int]
     ratio {.used.}: float = 0.5
+    payload: Tracked
 
   Counter = object
     len: int # shadows the record's `len` for this type
     hits: int
 
+  Tagged = object
+    field: string # the name the case object's discriminator would take
+    field2: int
+
   NoEq = object
     callback: proc(x: int): int {.nimcall.}
+
+  Mapped = object
+    map: int # the name of `TrieRecord`'s own field
+    keys: string
+
+  Conditional = object
+    first: int
+    when sizeof(int) > 0:
+      second: string
 
   Undeclared = object
     x: int
@@ -31,9 +48,27 @@ type
     of false:
       b: string
 
+var trackedCopies = 0
+
+proc `=copy`(dst: var Tracked, src: Tracked) =
+  inc trackedCopies
+  dst.id = src.id
+
+proc `=dup`(src: Tracked): Tracked =
+  inc trackedCopies
+  Tracked(id: src.id)
+
 declareTrieRecord(Config)
 declareTrieRecord(Counter)
+declareTrieRecord(Tagged)
 declareTrieRecord(NoEq)
+declareTrieRecord(Mapped)
+
+proc fieldSet[T](r: TrieRecord[T]): auto =
+  var fields: seq[trieRecordKey(T)]
+  for f in r.keys:
+    fields.add f
+  fields.toHashSet
 
 suite "TrieRecord":
   test "fields read their defaults until set":
@@ -46,31 +81,28 @@ suite "TrieRecord":
     check r.ratio == 0.5
     check default(TrieRecord[Config]) == r
 
-  test "setters store only fields that differ from their defaults":
+  test "setters record which fields were set, defaults included":
     var r = initTrieRecord[Config]()
     r.name = "prod"
-    r.retries = 5
+    r.retries = 3 # the default, but still set
     check r.len == 2
     check ConfigField.name in r and ConfigField.retries in r
     check ConfigField.level notin r
-    r.retries = 3 # back to the default: removed
-    check r.len == 1 and ConfigField.retries notin r
     check r.retries == 3
-    r.level = high
-    check r.len == 1
+
+  test "del unsets a field":
+    var r = initTrieRecord[Config]().copyWith(name = "a", retries = 9)
+    r.del(ConfigField.retries)
+    check r.retries == 3 and r.name == "a" and r.len == 1
+    check ConfigField.retries notin r
 
   test "getters and setters do not raise":
     proc touch(r: var TrieRecord[Config]): string {.raises: [].} =
       r.retries = r.retries + 1
       r.name
 
-    var r = toTrieRecord(Config(name: "n"))
+    var r = initTrieRecord[Config]().copyWith(name = "n")
     check touch(r) == "n" and r.retries == 4
-
-  test "del resets a field":
-    var r = toTrieRecord(Config(name: "a", retries: 9))
-    r.del(ConfigField.retries)
-    check r.retries == 3 and r.name == "a" and r.len == 1
 
   test "copies are independent":
     var a = initTrieRecord[Config]()
@@ -82,62 +114,126 @@ suite "TrieRecord":
     check a.name == "changed" and a.limits.len == 2
 
   test "copyWith":
-    let a = toTrieRecord(Config(name: "a"))
+    let a = initTrieRecord[Config]().copyWith(name = "a")
     let b = a.copyWith(retries = 5, level = low)
     check a.retries == 3 and a.level == high
     check b.name == "a" and b.retries == 5 and b.level == low
 
   test "round trips through the object":
-    let obj = Config(name: "x", retries: 1, level: low, limits: toTrieVec([4]))
+    let obj =
+      Config(name: "x", retries: 1, level: low, limits: toTrieVec([4]), ratio: 0.5)
     let r = toTrieRecord(obj)
-    check r.len == 4
+    check r.len == 6 # every field is set
     check r.toObject == obj
-    check toTrieRecord(Config()).len == 0
+    check toTrieRecord(Config()) == initTrieRecord[Config]()
     check $r == $obj
 
-  test "equal fields make equal records and hashes":
-    var a = initTrieRecord[Config]()
-    a.name = "x"
-    a.retries = 7
-    var b = initTrieRecord[Config]()
-    b.retries = 7
-    b.name = "x"
-    b.level = low
-    b.level = high
-    check a == b
+  test "== compares values: a set default equals an unset field":
+    let a = initTrieRecord[Config]().copyWith(name = "x")
+    let b = a.copyWith(retries = 3, level = high)
+    check a == b and b == a
     check hash(a) == hash(b)
-    b.retries = 8
-    check a != b
+    check not sameEntries(a, b)
+    check b != a.copyWith(retries = 4)
+    check a.copyWith(retries = 4) == b.copyWith(retries = 4)
     var s = initHashSet[TrieRecord[Config]]()
     s.incl a
-    check a in s and b notin s
+    check b in s and a.copyWith(retries = 4) notin s
+    check toTrieRecord(Config(name: "x")) == a
 
-  test "keys and changes":
-    let a = toTrieRecord(Config(name: "a", retries: 1))
-    let b = a.copyWith(retries = 2, level = low)
-    var stored: seq[ConfigField]
-    for k in b.keys:
-      stored.add k
-    check stored.toHashSet ==
-      [ConfigField.name, ConfigField.retries, ConfigField.level].toHashSet
+  test "changes skips setting or unsetting a default":
+    let a = initTrieRecord[Config]().copyWith(name = "a", retries = 1)
+    let b = a.copyWith(retries = 2, level = low, ratio = 0.5)
     var changed: seq[ConfigField]
-    for k in changes(a, b):
-      changed.add k
+    for f in changes(a, b):
+      changed.add f
     check changed.toHashSet == [ConfigField.retries, ConfigField.level].toHashSet
+    var entries: seq[(ConfigField, DiffKind)]
+    for e in entryChanges(a, b):
+      entries.add e
+    check entries.toHashSet == [
+      (ConfigField.retries, dkChanged),
+      (ConfigField.level, dkAdded),
+      (ConfigField.ratio, dkAdded),
+    ].toHashSet
 
-  test "field enum and value type":
+  test "merge applies the fields the second record set":
+    let defaults = initTrieRecord[Config]().copyWith(name = "base", retries = 5)
+    let file = initTrieRecord[Config]().copyWith(level = low)
+    let cli = initTrieRecord[Config]().copyWith(retries = 3) # reset to default
+    let merged = defaults.merge(file).merge(cli)
+    check merged.name == "base" and merged.level == low and merged.retries == 3
+    check merged.fieldSet ==
+      [ConfigField.name, ConfigField.retries, ConfigField.level].toHashSet
+
+  test "keys":
+    let r = initTrieRecord[Config]().copyWith(name = "a", retries = 3)
+    check r.fieldSet == [ConfigField.name, ConfigField.retries].toHashSet
+
+  test "withValue borrows a set field without copying":
+    var r = initTrieRecord[Config]()
+    r.payload = Tracked(id: 7)
+    r.name = "n"
+    trackedCopies = 0
+    var id = 0
+    r.withValue(payload, v):
+      id = v.id
+    check id == 7 and trackedCopies == 0
+    var hits: seq[string]
+    r.withValue(name, v):
+      hits.add v
+    do:
+      hits.add "no name"
+    r.withValue(retries, v):
+      hits.add $v
+    do:
+      hits.add "no retries"
+    check hits == @["n", "no retries"]
+
+  test "withValue keeps its value when the body updates the record":
+    var r = initTrieRecord[Config]().copyWith(name = "old")
+    r.withValue(name, v):
+      r.name = "new"
+      r.del(ConfigField.name)
+      check v == "old"
+    check ConfigField.name notin r
+
+  test "withValue values are read-only":
+    var r = initTrieRecord[Config]()
+    template assignsThroughValue(): untyped =
+      r.withValue(payload, v):
+        v.id = 3
+
+    check not compiles(assignsThroughValue())
+
+  test "field enum":
     check sizeof(ConfigField) == 1
-    check ord(high(ConfigField)) == 4
+    check ord(high(ConfigField)) == 5
     check $ConfigField.retries == "retries"
 
   test "a field named like a record proc":
     var c = initTrieRecord[Counter]()
     c.len = 10
     c.hits = 2
-    check c.len == 10 # the field, not the number of stored fields
+    check c.len == 10 # the field, not the number of set fields
     check c.toObject == Counter(len: 10, hits: 2)
 
-  test "fields without == are always stored":
+  test "fields named like the discriminator":
+    var t = initTrieRecord[Tagged]()
+    t.field = "f"
+    t.field2 = 2
+    check t.toObject == Tagged(field: "f", field2: 2)
+    check TaggedField.field in t
+
+  test "fields named like TrieRecord's own field and procs":
+    var m = initTrieRecord[Mapped]()
+    m.map = 3
+    m.keys = "k"
+    check m.map == 3 and m.keys == "k"
+    check m.toObject == Mapped(map: 3, keys: "k")
+    check toTrieRecord(Mapped(map: 4)).map == 4
+
+  test "fields without == are stored and never equal their default":
     proc twice(x: int): int =
       x * 2
 
@@ -152,16 +248,27 @@ suite "TrieRecord":
     r.id = 3
     r.owner = "ann"
     r.tags = @["new"]
-    check r.len == 2
+    check r.len == 3
+    check r == initTrieRecord[Account]().copyWith(id = 3, owner = "ann")
     let s = r.withSecret(1)
     check s.secretOf == 1 and r.secretOf == 7
     check s.toObject.id == 3
     check AccountField.secret in s
     check not compiles(r.secret)
+    var owner = ""
+    r.withValue(owner, v):
+      owner = v
+    check owner == "ann"
+    template readsSecret(): untyped =
+      s.withValue(secret, v):
+        discard v
+
+    check not compiles(readsSecret())
 
   test "rejected types":
     check not compiles(declareTrieRecord(Opaque)) # `hidden` is private there
     check not compiles(declareTrieRecord(int))
     check not compiles(declareTrieRecord(Variant))
+    check not compiles(declareTrieRecord(Conditional))
     check not compiles(declareTrieRecord(ref Config))
     check not compiles(initTrieRecord[Undeclared]().len)

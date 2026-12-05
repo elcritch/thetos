@@ -146,8 +146,25 @@ assert "changed 2: two -> deux" in changes
 ```
 
 API: `initTrieMap`, `toTrieMap`, `len`, `contains`/`in`, `hasKey`, `[]`,
-`getOrDefault`, `get`, `[]=`, `del`, `put`, `erase`, `update`, `updateIt`,
-`merge`, `mergeWith`, `pairs`, `keys`, `values`, `diff`, `==`, `hash`, `$`.
+`getOrDefault`, `get`, `withValue`, `[]=`, `del`, `put`, `erase`, `update`,
+`updateIt`, `merge`, `mergeWith`, `pairs`, `keys`, `values`, `diff`, `==`,
+`hash`, `$`.
+
+`withValue` runs a block with a read-only view of a key's value, without
+copying it and without raising for a missing key, like `std/tables`:
+
+```nim
+let m = toTrieMap({"a": @[1, 2, 3]})
+m.withValue("a", v):
+  assert v.len == 3        # `v` borrows the stored seq
+do:
+  echo "no a"              # optional: runs when the key is missing
+```
+
+The map is held for the duration of the block (one reference-count
+increment), so the block may update it: the update copies the changed path,
+and `v` keeps the old value. `v` borrows from the map and is valid only inside
+the block: copy it before capturing it in a closure.
 
 `merge` takes the right-hand value for each key present on both sides.
 `mergeWith` calls a function once per common key, passing its left and
@@ -702,36 +719,56 @@ type Config* = object
 declareTrieRecord(Config)             # ConfigField, getters and setters
 
 var a = initTrieRecord[Config]()
-assert a.retries == 3 and a.len == 0  # defaults are not stored
+assert a.retries == 3 and a.len == 0  # unset fields read their defaults
 a.name = "prod"
 let b = a.copyWith(retries = 5)       # `a` is unchanged
 assert a.retries == 3 and b.retries == 5 and b.name == "prod"
+assert ConfigField.retries in b and ConfigField.verbose notin b
 
-var c = b                             # O(1); shares every field
-c.retries = 3                         # back to the default: removed
-assert c.len == 1 and ConfigField.retries notin c
+# A record remembers which fields were set, so it works as a patch.
+let file = initTrieRecord[Config]().copyWith(verbose = true)
+let cli = initTrieRecord[Config]().copyWith(retries = 3)  # back to the default
+let config = b.merge(file).merge(cli)
+assert config.toObject == Config(name: "prod", retries: 3, verbose: true)
 
-for field in changes(a, b):           # fields that differ: retries
+# `==` compares values: a field set to its default equals an unset one.
+assert a.copyWith(retries = 3) == a
+assert not sameEntries(a.copyWith(retries = 3), a)
+
+for field in changes(a, b):           # fields that read differently: retries
   echo field
-assert b.toObject == Config(name: "prod", retries: 5)
-assert toTrieRecord(b.toObject) == b
+
+b.withValue(name, v):                 # borrow a set field without copying it
+  assert v == "prod"
+do:
+  echo "name not set"
 ```
 
-A field missing from the map reads as its default: the default value given
-in `T`, or `default` of its type. Setting a field to its default removes it,
-so records with equal fields are `==` and hash alike whichever way they were
-built, and `len` counts the fields that differ from the defaults. Fields
-whose type has no `==` are always stored.
+The record keeps the fields that were set, including fields set to their
+defaults, and a field that was never set reads as its default: the default
+value given in `T`, or `default` of its type. That splits the API in two:
+
+| | Works on |
+|---|---|
+| `contains`/`in`, `len`, `keys`, `del`, `merge`, `withValue` | the fields that are set |
+| `==`, `hash`, `changes` | field values, as `toObject` would compare them |
+| `sameEntries`, `entryChanges` | the fields that are set and their values |
+
+`toTrieRecord(obj)` sets every field, so merging it over another record
+replaces all of that record's values. `merge(a, b)` keeps `b`'s value for
+each field `b` sets. Field types without `==` never compare equal to their
+defaults.
 
 Call `declareTrieRecord(T)` once, at top level, where every field of `T` is
 visible. `T` must be a non-generic object type without case branches;
 inherited fields are included. Getters and setters are exported when their
-field is. Getters return copies, so prefer thetos containers and `ImmStr`
-for large fields.
+field is. Getters return copies; use `withValue` to read a large field
+without copying it.
 
 API: `declareTrieRecord`, `initTrieRecord`, the field getters and setters,
-`copyWith`, `toTrieRecord`, `toObject`, `contains`, `del`, `len`, `keys`,
-`changes`, `==`, `hash`, `$`.
+`withValue`, `copyWith`, `toTrieRecord`, `toObject`, `contains`, `del`,
+`len`, `keys`, `merge`, `changes`, `sameEntries`, `entryChanges`, `==`,
+`hash`, `$`.
 
 ## Atom
 

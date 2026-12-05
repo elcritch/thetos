@@ -1,11 +1,10 @@
-## Persistent records: the fields of an object type stored sparsely in a
-## `TrieMap`.
+## Persistent records: the fields of an object type stored in a `TrieMap`.
 ##
 ## `TrieRecord[T]` does not hold a `T`. `declareTrieRecord(T)` generates an
 ## enum with one member per field of `T` (`TField`), a case object holding
 ## one field value (`TFieldValue`), and a getter and setter on
-## `TrieRecord[T]` for each field. The record stores only the fields that
-## differ from their defaults, as `TrieMap[TField, TFieldValue]` entries.
+## `TrieRecord[T]` for each field. The record stores the fields that have
+## been set, as `TrieMap[TField, TFieldValue]` entries.
 ##
 ## Copying a record is O(1) and shares all of its fields. Setting a field
 ## copies one trie node, not the whole object, and leaves other copies
@@ -13,10 +12,16 @@
 ## changed a few fields at a time. Like the other containers, records can be
 ## shared between threads without locks.
 ##
-## Reading a field missing from the map returns its default: the field's
-## default value in `T`, or `default` of its type. Setting a field to its
-## default removes it, so records that hold equal fields are `==` and hash
-## alike, and `len` counts the fields that differ from `T`'s defaults.
+## A record tracks which fields were set, and also compares by value:
+##
+## * Reading a field that was never set returns its default: the field's
+##   default value in `T`, or `default` of its type.
+## * `contains`, `len`, `keys`, `del` and `merge` work on the set fields, so
+##   a record can serve as a patch: `merge(base, overlay)` applies the fields
+##   that `overlay` set, including fields it set to their defaults.
+## * `==`, `hash` and `changes` compare field values, as `toObject` would:
+##   a field set to its default equals one that was never set.
+##   `sameEntries` and `entryChanges` compare the set fields instead.
 
 runnableExamples:
   type Config = object
@@ -33,13 +38,22 @@ runnableExamples:
   assert a.retries == 3 and b.retries == 5 and b.name == "prod"
   assert ConfigField.retries in b and ConfigField.verbose notin b
   assert b.toObject == Config(name: "prod", retries: 5)
-  assert toTrieRecord(Config(name: "prod", retries: 5)) == b
+
+  # Setting a default is remembered, but compares equal to leaving it unset.
+  let c = a.copyWith(retries = 3)
+  assert ConfigField.retries in c and c == a and not sameEntries(c, a)
+
+  # `merge` applies the fields the second record set.
+  let cli = initTrieRecord[Config]().copyWith(verbose = true)
+  assert merge(b, cli).toObject == Config(name: "prod", retries: 5, verbose: true)
 
 when defined(nimony):
   {.error: "thetos/trierecord needs Nim 2 macros".}
 
 import std/[hashes, macros]
-import ./triemap
+import ./triemap {.all.}
+
+export DiffKind
 
 type
   NeedsDeclareTrieRecord = object
@@ -70,39 +84,90 @@ type TrieRecord*[T] = object
   map: TrieMap[trieRecordKey(T), trieRecordValue(T)]
 
 proc initTrieRecord*[T](): TrieRecord[T] =
-  ## Returns a record with every field at its default.
-  ## `default(TrieRecord[T])` is the same.
+  ## Returns a record with no fields set. `default(TrieRecord[T])` is the
+  ## same.
   TrieRecord[T]()
 
 proc len*[T](r: TrieRecord[T]): int {.inline.} =
-  ## Number of fields that differ from their defaults.
+  ## Number of fields that are set.
   r.map.len
 
 proc contains*[T; K: enum](r: TrieRecord[T], field: K): bool =
-  ## Whether `field` differs from its default, as in `ConfigField.name in r`.
+  ## Whether `field` is set, as in `ConfigField.name in r`. A field set to
+  ## its default counts as set.
   r.map.contains(field)
 
 proc del*[T; K: enum](r: var TrieRecord[T], field: K) =
-  ## Resets `field` to its default in this record only.
+  ## Unsets `field` in this record only; it then reads as its default.
   r.map.del(field)
 
 iterator keys*[T](r: TrieRecord[T]): auto =
-  ## Yields the fields that differ from their defaults, in no fixed order.
+  ## Yields the fields that are set, in no fixed order.
   for field in r.map.keys:
     yield field
 
-iterator changes*[T](a, b: TrieRecord[T]): auto =
-  ## Yields each field whose value differs between `a` and `b`, in no fixed
-  ## order. Shared parts of the two records are skipped without comparing
-  ## them.
-  for d in diff(a.map, b.map):
-    yield d.key
+proc merge*[T](a, b: TrieRecord[T]): TrieRecord[T] =
+  ## Returns `a` with the fields that `b` sets replaced by `b`'s values.
+  ## Shares whole branches of both records.
+  TrieRecord[T](map: merge(a.map, b.map))
 
 proc `==`*[T](a, b: TrieRecord[T]): bool =
-  a.map == b.map
+  ## Whether every field reads the same in `a` and `b`. A field set to its
+  ## default equals one that is not set. Parts the two records share are
+  ## skipped without comparing them.
+  mixin trieRecordIsDefault, `==`
+  for (_, old, new) in diffPtrs(a.map, b.map):
+    if old == nil:
+      if not trieRecordIsDefault(new[]):
+        return false
+    elif new == nil:
+      if not trieRecordIsDefault(old[]):
+        return false
+    elif not (old[] == new[]):
+      return false
+  true
 
 proc hash*[T](r: TrieRecord[T]): Hash =
-  hash(r.map)
+  ## Hash that agrees with `==`: fields set to their defaults are skipped.
+  mixin trieRecordIsDefault, hash
+  var acc: uint = 0
+  for v in valuePtrs(r.map):
+    if not trieRecordIsDefault(v[]):
+      acc = acc + cast[uint](hash(v[]))
+  cast[Hash](acc)
+
+iterator changes*[T](a, b: TrieRecord[T]): auto =
+  ## Yields each field that reads differently in `a` and `b`, in no fixed
+  ## order. Setting or unsetting a field's default is not a change. Parts the
+  ## two records share are skipped without comparing them.
+  mixin trieRecordIsDefault, `==`
+  for (key, old, new) in diffPtrs(a.map, b.map):
+    if old == nil:
+      if not trieRecordIsDefault(new[]):
+        yield key[]
+    elif new == nil:
+      if not trieRecordIsDefault(old[]):
+        yield key[]
+    elif not (old[] == new[]):
+      yield key[]
+
+proc sameEntries*[T](a, b: TrieRecord[T]): bool =
+  ## Whether `a` and `b` set the same fields to the same values. Unlike `==`,
+  ## a field set to its default differs from one that is not set.
+  a.map == b.map
+
+iterator entryChanges*[T](a, b: TrieRecord[T]): auto =
+  ## Yields `(field, kind)` for each field that `b` sets and `a` does not
+  ## (`dkAdded`), that `a` sets and `b` does not (`dkRemoved`), or that both
+  ## set to different values (`dkChanged`), in no fixed order.
+  mixin `==`
+  for (key, old, new) in diffPtrs(a.map, b.map):
+    if old == nil:
+      yield (key[], dkAdded)
+    elif new == nil:
+      yield (key[], dkRemoved)
+    elif not (old[] == new[]):
+      yield (key[], dkChanged)
 
 proc `$`*[T](r: TrieRecord[T]): string =
   ## Formats the record as the object it describes, as in
@@ -110,18 +175,44 @@ proc `$`*[T](r: TrieRecord[T]): string =
   mixin toObject
   $toObject(r)
 
-proc trieRecordSlot*[T; K: enum](r: TrieRecord[T], field: K): lent trieRecordValue(T) =
-  ## The stored value of `field`; for `declareTrieRecord`'s getters, which
-  ## check `field in r` first. Raises `KeyError` when `field` is at its
-  ## default.
-  r.map[field]
+proc trieRecordFind*[T; K: enum](
+    r: TrieRecord[T], field: K
+): ptr trieRecordValue(T) {.inline.} =
+  ## The stored value of `field`, or nil when it is not set; for the code
+  ## that `declareTrieRecord` generates. Valid while `r` is unchanged.
+  findValue(r.map, field)
 
 proc trieRecordStore*[T; K: enum, V](r: var TrieRecord[T], field: K, value: sink V) =
   ## Stores the value of `field`; for `declareTrieRecord`'s setters.
   r.map[field] = value
 
+template withValue*[T](r: TrieRecord[T], field, value, body: untyped) =
+  ## Runs `body` with `value` bound to `field`'s value, if `field` is set,
+  ## without copying it, as in `r.withValue(name, v): echo v`. `value` is
+  ## read-only. The record is held for the duration of `body`, so `body`
+  ## may update `r`. `value` borrows from the record and is valid only
+  ## inside `body`: copy it before capturing it in a closure.
+  block:
+    let held = r
+    let p = trieRecordFind(held, trieRecordKey(T).field)
+    if p != nil:
+      let value {.inject, cursor.} = p[].field
+      body
+
+template withValue*[T](r: TrieRecord[T], field, value, body1, body2: untyped) =
+  ## Runs `body1` as in the other `withValue` when `field` is set, and
+  ## `body2` when it is not.
+  block:
+    let held = r
+    let p = trieRecordFind(held, trieRecordKey(T).field)
+    if p != nil:
+      let value {.inject, cursor.} = p[].field
+      body1
+    else:
+      body2
+
 macro copyWith*(r: TrieRecord, args: varargs[untyped]): untyped =
-  ## Returns a record with the named fields replaced, as in
+  ## Returns a record with the named fields set, as in
   ## `config.copyWith(name = "prod", retries = 5)`. `r` is unchanged. Only
   ## the trie nodes on the changed fields' paths are copied.
   let value = genSym(nskVar, "record")
@@ -176,8 +267,29 @@ proc recordFields(typ: NimNode, fields: var seq[RecordField]) =
         )
     of nnkRecCase:
       error("`declareTrieRecord` does not support case objects", n)
+    of nnkRecWhen:
+      error("`declareTrieRecord` does not support `when` in object types", n)
     else:
       discard
+
+proc defaultOf(field: RecordField, T: NimNode): NimNode =
+  ## The expression for `field`'s default. `T` is the macro's typedesc
+  ## argument.
+  if field.default != nil:
+    field.default.copyNimTree
+  else:
+    # A type symbol from `getImpl` is typed and cannot be passed to
+    # `default` as is.
+    newCall(
+      ident"default",
+      newCall(ident"typeof", newDotExpr(newCall(ident"default", T), field.name)),
+    )
+
+proc exportedIf(name: NimNode, cond: bool): NimNode =
+  if cond:
+    postfix(name, "*")
+  else:
+    name
 
 macro declareTrieRecord*(T: typedesc): untyped =
   ## Makes `TrieRecord[T]` usable for the object type `T`. Generates:
@@ -187,12 +299,14 @@ macro declareTrieRecord*(T: typedesc): untyped =
   ## * `TFieldValue`, the case object stored for one field
   ## * a getter and setter on `TrieRecord[T]` for each field, exported when
   ##   the field is
-  ## * `toTrieRecord(obj: T)` and `toObject(r: TrieRecord[T])`
+  ## * `toTrieRecord(obj: T)`, which sets every field, and
+  ##   `toObject(r: TrieRecord[T])`
   ##
   ## Call it once per type, at top level, where every field of `T` is
   ## visible. `T` must not be generic, a `ref` type or a case object;
   ## inherited fields are included. Field types need `==` and `hash` for the
-  ## record's `==` and `hash`.
+  ## record's `==` and `hash`. A field whose type has no `==` never compares
+  ## equal to its default, so setting it always counts for `==`.
   runnableExamples:
     type Point = object
       x, y: int
@@ -213,19 +327,29 @@ macro declareTrieRecord*(T: typedesc): untyped =
   if fields.len > 256:
     error("`declareTrieRecord` supports at most 256 fields", T)
 
+  # The case object's branch fields are named after `T`'s fields, so its
+  # discriminator needs a name none of them use.
+  proc taken(name: string): bool =
+    for field in fields:
+      if field.name.eqIdent(name):
+        return true
+
+  var discrName = "field"
+  var n = 1
+  while taken(discrName):
+    inc n
+    discrName = "field" & $n
+
   let
     fieldEnum = ident($typ & "Field")
     valueType = ident($typ & "FieldValue")
-    discr = ident"field"
+    discr = ident(discrName)
     recordType = nnkBracketExpr.newTree(bindSym"TrieRecord", typ)
-    hashType = bindSym"Hash"
-    hashProc = bindSym("hash", brOpen)
-    mixHash = bindSym"!&"
-    finishHash = bindSym"!$"
-    slotProc = bindSym"trieRecordSlot"
+    findProc = bindSym"trieRecordFind"
     storeProc = bindSym"trieRecordStore"
-    delProc = bindSym"del"
+    hashProc = bindSym("hash", brOpen)
     r = ident"r"
+    p = ident"p"
     value = ident"value"
     obj = ident"obj"
     a = ident"a"
@@ -235,25 +359,12 @@ macro declareTrieRecord*(T: typedesc): untyped =
   proc member(field: RecordField): NimNode =
     newDotExpr(fieldEnum, field.name)
 
-  proc slotName(i: int): NimNode =
-    ident("v" & $i)
-
-  proc exportedIf(name: NimNode, cond: bool): NimNode =
-    if cond:
-      postfix(name, "*")
-    else:
-      name
-
-  proc defaultOf(field: RecordField, T: NimNode): NimNode =
-    if field.default != nil:
-      field.default.copyNimTree
-    else:
-      # A type symbol from `getImpl` is typed and cannot be passed to
-      # `default` as is.
-      newCall(
-        ident"default",
-        newCall(ident"typeof", newDotExpr(newCall(ident"default", T), field.name)),
-      )
+  proc valueProc(name: NimNode, params: openArray[NimNode], body: NimNode): NimNode =
+    # Generic over the value type, so that the body is checked only when the
+    # proc is used: field types without `==` or `hash` still work for
+    # everything else.
+    result = newProc(postfix(name, "*"), params, body)
+    result[2] = nnkGenericParams.newTree(newIdentDefs(V, valueType))
 
   result = newStmtList()
 
@@ -274,13 +385,17 @@ macro declareTrieRecord*(T: typedesc): untyped =
   # type TField* {.pure.} = enum ...
   # type TFieldValue* = object
   #   case field: TField
-  #   of TField.a: v0: A
+  #   of TField.a: a: A
   var enumTy = nnkEnumTy.newTree(newEmptyNode())
   var recCase = nnkRecCase.newTree(newIdentDefs(discr, fieldEnum))
-  for i, field in fields:
+  for field in fields:
     enumTy.add field.name
+    # Exported with the source field, for `withValue` in other modules.
     recCase.add nnkOfBranch.newTree(
-      member(field), nnkRecList.newTree(newIdentDefs(slotName(i), field.typ))
+      member(field),
+      nnkRecList.newTree(
+        newIdentDefs(exportedIf(field.name, field.exported), field.typ)
+      ),
     )
   result.add nnkTypeSection.newTree(
     nnkTypeDef.newTree(
@@ -296,36 +411,42 @@ macro declareTrieRecord*(T: typedesc): untyped =
   )
 
   # The overloads `TrieRecord[T]` resolves its map types with.
-  let typeArg = newIdentDefs(ident"T", nnkBracketExpr.newTree(ident"typedesc", typ))
   for (name, body) in [("trieRecordKey", fieldEnum), ("trieRecordValue", valueType)]:
+    let typeArg = newIdentDefs(ident"T", nnkBracketExpr.newTree(ident"typedesc", typ))
     result.add newProc(
       postfix(ident(name), "*"), [ident"typedesc", typeArg], body, nnkTemplateDef
     )
 
-  # `==` and `hash` for the value type. They are generic so that they are
-  # only checked when a record is compared or hashed: field types without
-  # `==` or `hash` still work for everything else.
-  let valueParams = nnkGenericParams.newTree(newIdentDefs(V, valueType))
+  # `==`, `hash` and `trieRecordIsDefault` for the value type.
   var eqCase = nnkCaseStmt.newTree(newDotExpr(a, discr))
   var hashCase = nnkCaseStmt.newTree(newDotExpr(a, discr))
-  for i, field in fields:
-    let slot = slotName(i)
+  var defaultCase = nnkCaseStmt.newTree(newDotExpr(a, discr))
+  for field in fields:
+    let slot = field.name
     eqCase.add nnkOfBranch.newTree(
       member(field), infix(newDotExpr(a, slot), "==", newDotExpr(b, slot))
     )
     hashCase.add nnkOfBranch.newTree(
       member(field),
       newCall(
-        finishHash,
+        bindSym"!$",
         newCall(
-          mixHash,
+          bindSym"!&",
           newCall(hashProc, newDotExpr(a, discr)),
           newCall(hashProc, newDotExpr(a, slot)),
         ),
       ),
     )
-  let eqProc = newProc(
-    postfix(nnkAccQuoted.newTree(ident"=="), "*"),
+    let isDefault = infix(newDotExpr(a, slot), "==", defaultOf(field, T))
+    defaultCase.add nnkOfBranch.newTree(
+      member(field),
+      nnkWhenStmt.newTree(
+        nnkElifBranch.newTree(newCall(ident"compiles", isDefault), isDefault),
+        nnkElse.newTree(ident"false"),
+      ),
+    )
+  result.add valueProc(
+    nnkAccQuoted.newTree(ident"=="),
     [ident"bool", newIdentDefs(a, V), newIdentDefs(b, V)],
     newStmtList(
       nnkIfStmt.newTree(
@@ -337,39 +458,27 @@ macro declareTrieRecord*(T: typedesc): untyped =
       eqCase,
     ),
   )
-  eqProc[2] = valueParams
-  let hashValueProc =
-    newProc(postfix(ident"hash", "*"), [hashType, newIdentDefs(a, V)], hashCase)
-  hashValueProc[2] = valueParams.copyNimTree
-  result.add eqProc, hashValueProc
+  result.add valueProc(ident"hash", [bindSym"Hash", newIdentDefs(a, V)], hashCase)
+  result.add valueProc(
+    ident"trieRecordIsDefault", [ident"bool", newIdentDefs(a, V)], defaultCase
+  )
 
   # Getters and setters.
-  for i, field in fields:
-    let slot = slotName(i)
+  for field in fields:
     let key = member(field)
-    # The field is known to be stored, so the lookup cannot raise.
-    let res = ident"result"
-    let read = nnkPragmaBlock.newTree(
-      nnkPragma.newTree(
-        nnkCast.newTree(
-          newEmptyNode(), nnkExprColonExpr.newTree(ident"raises", nnkBracket.newTree())
-        )
-      ),
-      newAssignment(res, newDotExpr(newCall(slotProc, r, key), slot)),
-    )
     result.add newProc(
       exportedIf(field.name, field.exported),
       [field.typ, newIdentDefs(r, recordType)],
-      nnkIfStmt.newTree(
-        nnkElifBranch.newTree(infix(key, "in", r), read),
-        nnkElse.newTree(newAssignment(res, defaultOf(field, T))),
+      newStmtList(
+        newLetStmt(p, newCall(findProc, r, key)),
+        nnkIfStmt.newTree(
+          nnkElifBranch.newTree(
+            infix(p, "!=", newNilLit()), newDotExpr(nnkDerefExpr.newTree(p), field.name)
+          ),
+          nnkElse.newTree(defaultOf(field, T)),
+        ),
       ),
     )
-    let construct = nnkObjConstr.newTree(
-      valueType, newColonExpr(discr, key), newColonExpr(slot, value)
-    )
-    # Defaults are not stored; types without `==` are always stored.
-    let isDefault = infix(value, "==", defaultOf(field, T))
     result.add newProc(
       exportedIf(nnkAccQuoted.newTree(field.name, ident"="), field.exported),
       [
@@ -377,15 +486,13 @@ macro declareTrieRecord*(T: typedesc): untyped =
         newIdentDefs(r, nnkVarTy.newTree(recordType)),
         newIdentDefs(value, nnkCommand.newTree(ident"sink", field.typ)),
       ],
-      nnkWhenStmt.newTree(
-        nnkElifBranch.newTree(
-          newCall(ident"compiles", isDefault),
-          nnkIfStmt.newTree(
-            nnkElifBranch.newTree(isDefault, newCall(delProc, r, key)),
-            nnkElse.newTree(newCall(storeProc, r, key, construct)),
-          ),
+      newCall(
+        storeProc,
+        r,
+        key,
+        nnkObjConstr.newTree(
+          valueType, newColonExpr(discr, key), newColonExpr(field.name, value)
         ),
-        nnkElse.newTree(newCall(storeProc, r, key, construct.copyNimTree)),
       ),
     )
 
@@ -393,10 +500,13 @@ macro declareTrieRecord*(T: typedesc): untyped =
   var fromObj = newStmtList()
   var toObj = nnkObjConstr.newTree(typ)
   for field in fields:
-    fromObj.add newAssignment(
-      newDotExpr(ident"result", field.name), newDotExpr(obj, field.name)
+    # Explicit calls: `result.map` could name `TrieRecord`'s own field.
+    fromObj.add newCall(
+      nnkAccQuoted.newTree(field.name, ident"="),
+      ident"result",
+      newDotExpr(obj, field.name),
     )
-    toObj.add newColonExpr(field.name, newDotExpr(r, field.name))
+    toObj.add newColonExpr(field.name, newCall(field.name, r))
   result.add newProc(
     postfix(ident"toTrieRecord", "*"), [recordType, newIdentDefs(obj, typ)], fromObj
   )

@@ -26,6 +26,19 @@ proc hash(k: FlakyKey): Hash =
 proc `==`(a, b: FlakyKey): bool =
   a.id == b.id
 
+type Tracked = object ## Counts copies, to check `withValue` borrows.
+  id: int
+
+var trackedCopies = 0
+
+proc `=copy`(dst: var Tracked, src: Tracked) =
+  inc trackedCopies
+  dst.id = src.id
+
+proc `=dup`(src: Tracked): Tracked =
+  inc trackedCopies
+  Tracked(id: src.id)
+
 proc checkModel[K, V](m: TrieMap[K, V], model: Table[K, V]) =
   check m.len == model.len
   var seen = 0
@@ -60,6 +73,51 @@ suite "TrieMap":
     check m.getOrDefault("naïve", addr fallback) == addr fallback
     expect KeyError:
       discard m["naïve"]
+
+  test "withValue borrows the value without copying":
+    var m = initTrieMap[int, Tracked]()
+    m[1] = Tracked(id: 10)
+    trackedCopies = 0
+    var seen = 0
+    m.withValue(1, v):
+      seen = v.id
+    check seen == 10 and trackedCopies == 0
+    template assignsThroughValue(): untyped =
+      m.withValue(1, v):
+        v.id = 3
+
+    check not compiles(assignsThroughValue())
+
+  test "withValue runs the second body for a missing key":
+    let m = toTrieMap({"a": 1})
+    var hits: seq[string]
+    m.withValue("a", v):
+      hits.add "a=" & $v
+    do:
+      hits.add "no a"
+    m.withValue("b", v):
+      hits.add "b=" & $v
+    do:
+      hits.add "no b"
+    check hits == @["a=1", "no b"]
+
+  test "withValue keeps its value when the body updates the map":
+    var m = initTrieMap[int, seq[int]]()
+    m[1] = @[1, 2, 3]
+    m.withValue(1, v):
+      m[1] = @[9]
+      m.del(1)
+      check v == @[1, 2, 3]
+    check 1 notin m
+
+  test "withValue probes ImmStr keys with strings and does not raise":
+    proc lookup(m: TrieMap[ImmStr, int], key: string): int {.raises: [].} =
+      result = -1
+      m.withValue(key, v):
+        result = v
+
+    let m = toTrieMap({toImmStr("k"): 5})
+    check lookup(m, "k") == 5 and lookup(m, "x") == -1
 
   test "get represents a stored nil as none":
     var fallback: int
