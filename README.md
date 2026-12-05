@@ -150,8 +150,9 @@ API: `initTrieMap`, `toTrieMap`, `len`, `contains`/`in`, `hasKey`, `[]`,
 `updateIt`, `merge`, `mergeWith`, `pairs`, `keys`, `values`, `diff`, `==`,
 `hash`, `$`.
 
-`withValue` runs a block with a read-only view of a key's value, without
-copying it and without raising for a missing key, like `std/tables`:
+On Nim 2, `withValue` runs a block with a read-only view of a key's value.
+It uses the same block syntax as `std/tables` and skips the block when the
+key is missing.
 
 ```nim
 let m = toTrieMap({"a": @[1, 2, 3]})
@@ -699,14 +700,14 @@ API: `box`, `[]`, `unsafeGet`, `get`, `getOrDefault`, `mget`, `copyWith`,
 
 ## TrieRecord
 
-`TrieRecord[T]` stores the fields of an object type `T` as entries in a
-`TrieMap` rather than as a `T`. `declareTrieRecord(T)` generates a pure enum
+`TrieRecord[T]` is available on Nim 2. It stores the fields of an object
+type `T` as entries in a `TrieMap`. `declareTrieRecord(T)` generates a pure enum
 with one member per field (`ConfigField`), a case object for one field's
 value, and a getter and setter on `TrieRecord[T]` for each field, so a
-record reads and writes like the object. Copying a record is O(1), and
-setting a field copies one trie node rather than the whole object, which
-suits large objects that are copied often and changed a few fields at a
-time.
+record reads and writes like the object. Copying a record is O(1). Setting
+a field copies shared nodes along that field's trie path. Each entry has
+space for the record's largest field because the fields share a case
+object type.
 
 ```nim
 import thetos
@@ -751,7 +752,7 @@ value given in `T`, or `default` of its type. That splits the API in two:
 | | Works on |
 |---|---|
 | `contains`/`in`, `len`, `keys`, `del`, `merge`, `withValue` | the fields that are set |
-| `==`, `hash`, `changes` | field values, as `toObject` would compare them |
+| `==`, `hash`, `changes` | field values, using the field types' equality and hash operations |
 | `sameEntries`, `entryChanges` | the fields that are set and their values |
 
 `toTrieRecord(obj)` sets every field, so merging it over another record
@@ -760,11 +761,12 @@ each field `b` sets. Field types without `==` never compare equal to their
 defaults.
 
 Call `declareTrieRecord(T)` once, at top level, where every field of `T` is
-visible. `T` must be a non-generic object type without case branches or
-`when` sections, and no field may be named `hash` or `toObject`; inherited
-fields are included. Getters and setters are exported when their
-field is. Getters return copies; use `withValue` to read a large field
-without copying it.
+visible. `T` must be a non-generic object type with 1 to 256 fields,
+including inherited fields. Case branches, `when` sections, and fields
+named `hash` or `toObject` are unsupported. Getters and setters are
+exported when their field is. A field whose type has no valid default
+needs an explicit default on `T`. Getters return copies. Use `withValue` to
+read a large field without copying it.
 
 API: `declareTrieRecord`, `initTrieRecord`, the field getters and setters,
 `withValue`, `copyWith`, `toTrieRecord`, `toObject`, `contains`, `del`,

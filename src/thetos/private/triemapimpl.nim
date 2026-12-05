@@ -115,22 +115,22 @@ proc get*[K, V](m: TrieMap[K, V], key: K): Option[V] =
 proc get*[V](m: TrieMap[ImmStr, V], key: string): Option[V] =
   m.valueOption(key)
 
-proc findValue[K, V](m: TrieMap[K, V], key: K): ptr V {.inline.} =
-  # Valid while `m`'s nodes are alive and unchanged.
-  let e = m.findEntry(key)
-  if e == nil:
-    nil
-  else:
-    addr e.value
-
-proc findValue[V](m: TrieMap[ImmStr, V], key: string): ptr V {.inline.} =
-  let e = m.findEntry(key)
-  if e == nil:
-    nil
-  else:
-    addr e.value
-
 when not defined(nimony):
+  proc findValue[K, V](m: TrieMap[K, V], key: K): ptr V {.inline.} =
+    # Valid while `m`'s nodes are alive and unchanged.
+    let e = m.findEntry(key)
+    if e == nil:
+      nil
+    else:
+      addr e.value
+
+  proc findValue[V](m: TrieMap[ImmStr, V], key: string): ptr V {.inline.} =
+    let e = m.findEntry(key)
+    if e == nil:
+      nil
+    else:
+      addr e.value
+
   # For `thetos/trierecord`, which imports this module with `{.all.}`.
   iterator valuePtrs[K, V](m: TrieMap[K, V]): ptr V {.canHaveSideEffects.} =
     let keep = `=dup`(m) # the caller's code may release `m` between yields

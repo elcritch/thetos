@@ -37,6 +37,21 @@ type
     retries = 3
     label = "x"
 
+  Bounded = object
+    size: range[1 .. 3] = 2
+    label: string
+
+  Quoted = object
+    `type`: string
+    `end`: int
+
+  Compared = object
+    number: int
+    onCompare: proc()
+
+  Observed = object
+    first, second: Compared
+
   Hashed = object
     hash: string
 
@@ -50,6 +65,9 @@ type
 
   Undeclared = object
     x: int
+
+  MissingDefault = object
+    size: range[1 .. 3]
 
   Variant = object
     case kind: bool
@@ -68,12 +86,25 @@ proc `=dup`(src: Tracked): Tracked =
   inc trackedCopies
   Tracked(id: src.id)
 
+proc default(T: typedesc[Tracked]): Tracked =
+  Tracked(id: 7)
+
+proc `==`(a, b: Compared): bool =
+  result = a.number == b.number
+  if a.onCompare != nil:
+    a.onCompare()
+  if b.onCompare != nil:
+    b.onCompare()
+
 declareTrieRecord(Config)
 declareTrieRecord(Counter)
 declareTrieRecord(Tagged)
 declareTrieRecord(NoEq)
 declareTrieRecord(Mapped)
 declareTrieRecord(Inferred)
+declareTrieRecord(Bounded)
+declareTrieRecord(Quoted)
+declareTrieRecord(Observed)
 
 proc fieldSet[T](r: TrieRecord[T]): auto =
   var fields: seq[trieRecordKey(T)]
@@ -90,6 +121,7 @@ suite "TrieRecord":
     check r.level == high
     check r.limits.len == 0
     check r.ratio == 0.5
+    check default(Tracked).id == 7 and r.payload.id == 0
     check default(TrieRecord[Config]) == r
 
   test "setters record which fields were set, defaults included":
@@ -168,6 +200,20 @@ suite "TrieRecord":
       (ConfigField.ratio, dkAdded),
     ].toHashSet
 
+  test "sameEntries compares snapshots even if field equality updates a record":
+    let one = Compared(number: 1)
+    let two = Compared(number: 2)
+    var b = initTrieRecord[Observed]().copyWith(first = one, second = two)
+    proc updateComparedRecord() =
+      b.first = Compared(number: 3)
+      b.second = Compared(number: 4)
+
+    let a = initTrieRecord[Observed]().copyWith(
+        first = Compared(number: 1, onCompare: updateComparedRecord), second = two
+      )
+    check sameEntries(a, b)
+    check b.first.number == 3 and b.second.number == 4
+
   test "merge applies the fields the second record set":
     let defaults = initTrieRecord[Config]().copyWith(name = "base", retries = 5)
     let file = initTrieRecord[Config]().copyWith(level = low)
@@ -217,6 +263,13 @@ suite "TrieRecord":
 
     check not compiles(assignsThroughValue())
 
+  test "accessor helpers cannot bypass copy-on-write or field types":
+    var r = initTrieRecord[Config]()
+    check not compiles(trierecord.trieRecordFind(r, ConfigField.name))
+    check not compiles(
+      trierecord.trieRecordStore(r, ConfigField.name, ConfigFieldValue())
+    )
+
   test "field enum":
     check sizeof(ConfigField) == 1
     check ord(high(ConfigField)) == 5
@@ -250,6 +303,21 @@ suite "TrieRecord":
     check r.retries == 3 and r.label == "x"
     r.retries = 4
     check r.toObject == Inferred(retries: 4, label: "x")
+
+  test "the first field can require initialization":
+    var r = initTrieRecord[Bounded]()
+    check r.size == 2
+    r.size = 3
+    r.label = "sized"
+    check r.toObject == Bounded(size: 3, label: "sized")
+    let unset = initTrieRecord[Bounded]()
+    let explicitDefault = unset.copyWith(size = 2)
+    check unset == explicitDefault
+    check hash(unset) == hash(explicitDefault)
+
+  test "copyWith accepts quoted field names":
+    let r = initTrieRecord[Quoted]().copyWith(`type` = "example", `end` = 7)
+    check r.toObject == Quoted(`type`: "example", `end`: 7)
 
   test "fields without == are stored and never equal their default":
     proc twice(x: int): int =
@@ -290,5 +358,6 @@ suite "TrieRecord":
     check not compiles(declareTrieRecord(Conditional))
     check not compiles(declareTrieRecord(Hashed))
     check not compiles(declareTrieRecord(Converted))
+    check not compiles(declareTrieRecord(MissingDefault))
     check not compiles(declareTrieRecord(ref Config))
     check not compiles(initTrieRecord[Undeclared]().len)
