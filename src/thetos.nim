@@ -15,6 +15,8 @@
 ##   O(log n) concatenation and slicing, and `FlexDeque[T]`, the same with
 ##   amortized O(1) `pushFront`
 ## * `Box[T] <thetos/box.html>`_: shared immutable value
+## * `TrieRecord[T] <thetos/trierecord.html>`_: the fields of an object type
+##   stored sparsely in a `TrieMap`, with generated getters and setters
 ## * `ImmStr <thetos/immstr.html>`_: immutable string with O(1) copies
 ## * `FlexStr <thetos/flexstr.html>`_: persistent string (rope) with
 ##   O(log n) concatenation, slicing and editing
@@ -41,3 +43,7 @@ import
 export
   triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
   flexvec, immvec, box, atom, immstr, flexstr, priorityqueue
+
+when not defined(nimony):
+  import thetos/trierecord
+  export trierecord

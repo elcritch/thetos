@@ -115,6 +115,89 @@ proc get*[K, V](m: TrieMap[K, V], key: K): Option[V] =
 proc get*[V](m: TrieMap[ImmStr, V], key: string): Option[V] =
   m.valueOption(key)
 
+when not defined(nimony):
+  proc findValue[K, V](m: TrieMap[K, V], key: K): ptr V {.inline.} =
+    # Valid while `m`'s nodes are alive and unchanged.
+    let e = m.findEntry(key)
+    if e == nil:
+      nil
+    else:
+      addr e.value
+
+  proc findValue[V](m: TrieMap[ImmStr, V], key: string): ptr V {.inline.} =
+    let e = m.findEntry(key)
+    if e == nil:
+      nil
+    else:
+      addr e.value
+
+  # For `thetos/trierecord`, which imports this module with `{.all.}`.
+  iterator valuePtrs[K, V](m: TrieMap[K, V]): ptr V {.canHaveSideEffects.} =
+    let keep = `=dup`(m) # the caller's code may release `m` between yields
+    for e in champEntries(keep.root):
+      yield addr e.value
+
+  iterator diffPtrs[K, V](
+      a, b: TrieMap[K, V]
+  ): (ptr K, ptr V, ptr V) {.canHaveSideEffects.} =
+    # Like `diff`, but yields `(key, old, new)` pointers, with `old` nil for an
+    # added key and `new` nil for a removed one, and does not compare values:
+    # keys in both maps may have equal values.
+    let ka = `=dup`(a)
+    let kb = `=dup`(b)
+    for (old, new) in champDiff(ka.root, kb.root):
+      if old == nil:
+        yield (addr new.key, nil, addr new.value)
+      elif new == nil:
+        yield (addr old.key, addr old.value, nil)
+      else:
+        yield (addr new.key, addr old.value, addr new.value)
+
+  template withValue*[K, V](m: TrieMap[K, V], key: untyped, value, body: untyped) =
+    ## Runs `body` with `value` bound to the value for `key`, if `key` is
+    ## present, without copying the value. `value` is read-only. The map is
+    ## held for the duration of `body` (one reference-count increment), so
+    ## `body` may update `m`: the update copies the changed path and `value`
+    ## keeps the old value.
+    ##
+    ## `value` borrows from the map and is valid only inside `body`. Copy it
+    ## (`let kept = value`) before capturing it in a closure or storing a
+    ## pointer to it that outlives `body`.
+    runnableExamples:
+      let m = toTrieMap({"a": @[1, 2, 3]})
+      m.withValue("a", v):
+        assert v.len == 3
+
+    block:
+      let held = m
+      let p = findValue(held, key)
+      if p != nil:
+        let value {.inject, cursor.} = p[]
+        body
+
+  template withValue*[K, V](
+      m: TrieMap[K, V], key: untyped, value, body1, body2: untyped
+  ) =
+    ## Runs `body1` as in the other `withValue` when `key` is present, and
+    ## `body2` when it is missing.
+    runnableExamples:
+      let m = toTrieMap({"a": 1})
+      var found = true
+      m.withValue("b", v):
+        discard v
+      do:
+        found = false
+      assert not found
+
+    block:
+      let held = m
+      let p = findValue(held, key)
+      if p != nil:
+        let value {.inject, cursor.} = p[]
+        body1
+      else:
+        body2
+
 proc `[]=`*[K, V](m: var TrieMap[K, V], key: K, value: sink V) =
   ## Sets `key` in this map value only; other copies are not affected.
   let h = keyHash(key)

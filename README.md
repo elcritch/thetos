@@ -26,6 +26,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | `FlexVec[T]`    | `immer::flex_vector`       | relaxed radix-balanced (RRB) tree with tail |
 | `FlexDeque[T]`  | (no equivalent)            | `FlexVec` with a head buffer too            |
 | `Box[T]`        | `immer::box`               | refcounted immutable value                  |
+| `TrieRecord[T]` | (no equivalent)            | object fields stored sparsely in a `TrieMap` |
 | `ImmStr`        | (no equivalent)            | immutable string, O(1) copies               |
 | `FlexStr`       | `immer::flex_vector<char>` | persistent string (rope) on an RRB tree     |
 | `Atom[T]`       | `immer::atom`              | lock-free cell to publish new versions      |
@@ -145,8 +146,26 @@ assert "changed 2: two -> deux" in changes
 ```
 
 API: `initTrieMap`, `toTrieMap`, `len`, `contains`/`in`, `hasKey`, `[]`,
-`getOrDefault`, `get`, `[]=`, `del`, `put`, `erase`, `update`, `updateIt`,
-`merge`, `mergeWith`, `pairs`, `keys`, `values`, `diff`, `==`, `hash`, `$`.
+`getOrDefault`, `get`, `withValue`, `[]=`, `del`, `put`, `erase`, `update`,
+`updateIt`, `merge`, `mergeWith`, `pairs`, `keys`, `values`, `diff`, `==`,
+`hash`, `$`.
+
+On Nim 2, `withValue` runs a block with a read-only view of a key's value.
+It uses the same block syntax as `std/tables` and skips the block when the
+key is missing.
+
+```nim
+let m = toTrieMap({"a": @[1, 2, 3]})
+m.withValue("a", v):
+  assert v.len == 3        # `v` borrows the stored seq
+do:
+  echo "no a"              # optional: runs when the key is missing
+```
+
+The map is held for the duration of the block (one reference-count
+increment), so the block may update it: the update copies the changed path,
+and `v` keeps the old value. `v` borrows from the map and is valid only inside
+the block: copy it before capturing it in a closure.
 
 `merge` takes the right-hand value for each key present on both sides.
 `mergeWith` calls a function once per common key, passing its left and
@@ -678,6 +697,81 @@ O(1).
 
 API: `box`, `[]`, `unsafeGet`, `get`, `getOrDefault`, `mget`, `copyWith`,
 `update`, `updateIt`, `unbox`, `isEmpty`, `boxAccessors`, `==`, `hash`, `$`.
+
+## TrieRecord
+
+`TrieRecord[T]` is available on Nim 2. It stores the fields of an object
+type `T` as entries in a `TrieMap`. `declareTrieRecord(T)` generates a pure enum
+with one member per field (`ConfigField`), a case object for one field's
+value, and a getter and setter on `TrieRecord[T]` for each field, so a
+record reads and writes like the object. Copying a record is O(1). Setting
+a field copies shared nodes along that field's trie path. Each entry has
+space for the record's largest field because the fields share a case
+object type.
+
+```nim
+import thetos
+
+type Config* = object
+  name*: string
+  retries*: int = 3
+  verbose*: bool
+
+declareTrieRecord(Config)             # ConfigField, getters and setters
+
+var a = initTrieRecord[Config]()
+assert a.retries == 3 and a.len == 0  # unset fields read their defaults
+a.name = "prod"
+let b = a.copyWith(retries = 5)       # `a` is unchanged
+assert a.retries == 3 and b.retries == 5 and b.name == "prod"
+assert ConfigField.retries in b and ConfigField.verbose notin b
+
+# A record remembers which fields were set, so it works as a patch.
+let file = initTrieRecord[Config]().copyWith(verbose = true)
+let cli = initTrieRecord[Config]().copyWith(retries = 3)  # back to the default
+let config = b.merge(file).merge(cli)
+assert config.toObject == Config(name: "prod", retries: 3, verbose: true)
+
+# `==` compares values: a field set to its default equals an unset one.
+assert a.copyWith(retries = 3) == a
+assert not sameEntries(a.copyWith(retries = 3), a)
+
+for field in changes(a, b):           # fields that read differently: retries
+  echo field
+
+b.withValue(name, v):                 # borrow a set field without copying it
+  assert v == "prod"
+do:
+  echo "name not set"
+```
+
+The record keeps the fields that were set, including fields set to their
+defaults, and a field that was never set reads as its default: the default
+value given in `T`, or `default` of its type. That splits the API in two:
+
+| | Works on |
+|---|---|
+| `contains`/`in`, `len`, `keys`, `del`, `merge`, `withValue` | the fields that are set |
+| `==`, `hash`, `changes` | field values, using the field types' equality and hash operations |
+| `sameEntries`, `entryChanges` | the fields that are set and their values |
+
+`toTrieRecord(obj)` sets every field, so merging it over another record
+replaces all of that record's values. `merge(a, b)` keeps `b`'s value for
+each field `b` sets. Field types without `==` never compare equal to their
+defaults.
+
+Call `declareTrieRecord(T)` once, at top level, where every field of `T` is
+visible. `T` must be a non-generic object type with 1 to 256 fields,
+including inherited fields. Case branches, `when` sections, and fields
+named `hash` or `toObject` are unsupported. Getters and setters are
+exported when their field is. A field whose type has no valid default
+needs an explicit default on `T`. Getters return copies. Use `withValue` to
+read a large field without copying it.
+
+API: `declareTrieRecord`, `initTrieRecord`, the field getters and setters,
+`withValue`, `copyWith`, `toTrieRecord`, `toObject`, `contains`, `del`,
+`len`, `keys`, `merge`, `changes`, `sameEntries`, `entryChanges`, `==`,
+`hash`, `$`.
 
 ## Atom
 
