@@ -383,13 +383,7 @@ proc splice*[T, M](
   if first < 0 or first > v.len:
     raiseIndex(first, v.len + 1)
   if count < 0 or count > v.len - first:
-    raiseIndex(
-      if count < 0:
-        count
-      else:
-        v.len + 1,
-      v.len + 1,
-    )
+    raiseIndex(count, v.len - first + 1) # count not in 0 .. v.len - first
   var before, rest, removed, after = MeasuredLink[T, M]()
   split(v.root, first, before, rest)
   split(rest, count, removed, after)
