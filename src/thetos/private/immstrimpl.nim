@@ -303,6 +303,8 @@ proc `=destroy`*(s: ImmStrSlice) =
 
 proc `=wasMoved`*(s: var ImmStrSlice) =
   s.node = nil
+  s.first = 0
+  s.size = 0
 
 proc `=dup`*(s: ImmStrSlice): ImmStrSlice =
   if s.node != nil:
@@ -626,14 +628,16 @@ proc setLen*(b: var ImmStrBuilder, len: Natural) =
     b.node.len = len
 
 proc toImmStr*(b: sink ImmStrBuilder): ImmStr =
-  ## Freeze the builder's bytes as an `ImmStr` without copying them. Spare
-  ## capacity is returned to the allocator.
+  ## Freeze the builder's bytes as an `ImmStr`. Up to a quarter of spare
+  ## capacity is kept, so the bytes stay where they are. More slack is
+  ## trimmed with `realloc`, which may copy them; reserve the final size up
+  ## front to avoid that.
   let size = b.len
   if size == 0:
     return ImmStr()
   var node = b.node
   b.node = nil
-  if b.capacity > size:
+  if b.capacity - size > size div 4:
     node = cast[ptr ImmStrNode](reallocRaw(node, sizeof(ImmStrNode) + size + 1))
   b.capacity = 0
   node.strBytes[size] = '\0'

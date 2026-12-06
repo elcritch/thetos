@@ -486,7 +486,7 @@ assert flat.len == 3
 
 `MeasuredVec[T, M]` is a persistent vector that keeps running totals of a
 measure of its items. The caller defines `measure(item: T): M` for the item
-type; `M` needs `+`, and `default(M)` is its zero. Each item is measured
+type; `M` needs an associative `+`, and `default(M)` is its zero. Each item is measured
 once when it is added, and each subtree caches its count and total, so
 `sumBefore(i)` (the total before an index) and `seek` (the first index where
 a running total reaches a target) take O(log n), along with indexing,
@@ -514,7 +514,8 @@ assert pieces.sumBefore(2).bytes == 14
 # The piece holding byte 6, and the byte where that piece starts:
 let found = pieces.seek(proc(sum: Size): bool = sum.bytes > 6)
 assert found.index == 1 and found.before.bytes == 4
-pieces.splice(1, 1, ["2\n"])                 # earlier copies are unchanged
+let edited = pieces.splice(1, 1, ["2\n"])    # `pieces` is unchanged
+assert edited.total.lines == 2 and pieces.total.lines == 3
 ```
 
 `seek(reached)` returns the first index whose running total, through its own
@@ -529,7 +530,8 @@ items without measures, `FlexVec` is denser and faster.
 API: `initMeasuredVec`, `toMeasuredVec`, `len`, `isEmpty`, `[]` (also `^i`),
 `measureAt`, `total`, `sumBefore`, `seek`, `add` (an item or another vector),
 `&`, `insert`, `[]=`, `erase`, `splice`, `take`, `drop`, `items`, `pairs`,
-`==`, `$`.
+`==`, `$`. As with `FlexVec`, `insert`, `erase` and `splice` return a new
+vector, while `add` and `[]=` update a variable.
 
 ## ImmStr
 
@@ -580,8 +582,9 @@ bytes to a `string` without a temporary. `toImmStr(slice)` shares storage
 when the slice covers its whole string and copies otherwise.
 
 `ImmStrBuilder` writes bytes straight into an `ImmStr`'s allocation.
-`toImmStr(move builder)` freezes them without copying and returns spare
-capacity to the allocator. A builder has one owner and cannot be copied.
+`toImmStr(move builder)` freezes them in place when at most a quarter of the
+capacity is spare. More slack is trimmed with `realloc`, which may copy, so
+reserve the final size up front when it is known. A builder has one owner and cannot be copied.
 
 ```nim
 let text = toImmStr("see #usage")

@@ -1,8 +1,9 @@
 ## A persistent vector that keeps running totals of a measure of its items.
 ##
 ## Each item has a measure, computed once when it is added by a `measure`
-## proc that the caller defines for the item type. The measure type needs
-## `+`, and `default(M)` must be its zero; an object of byte, line or
+## proc that the caller defines for the item type. The measure type needs an
+## associative `+` (the tree regroups sums as it rebalances), and
+## `default(M)` must be its zero; an object of byte, line or
 ## character counts is typical. Every subtree caches its item count and total
 ## measure, so besides O(log n) indexing and editing, a `MeasuredVec` finds
 ## the total before any index, and the first index where a running total
@@ -41,7 +42,7 @@ when not defined(nimony):
         sum.bytes > 6
     )
     assert found.index == 1 and found.before.bytes == 4
-    pieces.splice(1, 1, ["2\n"])
+    pieces = pieces.splice(1, 1, ["2\n"])
     assert pieces.total.lines == 2 and pieces[1] == "2\n"
 
 when defined(nimony):
@@ -343,13 +344,14 @@ proc add*[T, M](v: var MeasuredVec[T, M], other: MeasuredVec[T, M]) =
 proc `&`*[T, M](a, b: MeasuredVec[T, M]): MeasuredVec[T, M] =
   MeasuredVec[T, M](root: concat(a.root, b.root))
 
-proc insert*[T, M](v: var MeasuredVec[T, M], index: int, item: sink T) =
-  ## Inserts `item` before `index`, for `0 .. len`. O(log n).
+proc insert*[T, M](v: MeasuredVec[T, M], index: int, item: sink T): MeasuredVec[T, M] =
+  ## Returns a vector with `item` inserted before `index`, for `0 .. len`.
+  ## O(log n).
   if index < 0 or index > v.len:
     raiseIndex(index, v.len + 1)
   var left, right = MeasuredLink[T, M]()
   split(v.root, index, left, right)
-  v.root = join(left, newEntry[T, M](item), right)
+  MeasuredVec[T, M](root: join(left, newEntry[T, M](item), right))
 
 proc `[]=`*[T, M](v: var MeasuredVec[T, M], index: int, item: sink T) =
   ## Replaces the item at `index`, measuring it again. O(log n).
@@ -373,10 +375,10 @@ proc drop*[T, M](v: MeasuredVec[T, M], count: int): MeasuredVec[T, M] =
   MeasuredVec[T, M](root: right)
 
 proc splice*[T, M](
-    v: var MeasuredVec[T, M], first, count: int, items: MeasuredVec[T, M]
-) =
-  ## Replaces the `count` items starting at `first` with `items`, sharing
-  ## the structure of both vectors. O(log n).
+    v: MeasuredVec[T, M], first, count: int, items: MeasuredVec[T, M]
+): MeasuredVec[T, M] =
+  ## Returns a vector with the `count` items starting at `first` replaced by
+  ## `items`, sharing the structure of both vectors. O(log n).
   if first < 0 or first > v.len:
     raiseIndex(first, v.len + 1)
   if count < 0 or first + count > v.len:
@@ -384,15 +386,18 @@ proc splice*[T, M](
   var before, rest, removed, after = MeasuredLink[T, M]()
   split(v.root, first, before, rest)
   split(rest, count, removed, after)
-  v.root = concat(concat(before, items.root), after)
+  MeasuredVec[T, M](root: concat(concat(before, items.root), after))
 
-proc splice*[T, M](v: var MeasuredVec[T, M], first, count: int, items: openArray[T]) =
-  ## Replaces the `count` items starting at `first` with copies of `items`.
-  ## O(log n + items.len).
+proc splice*[T, M](
+    v: MeasuredVec[T, M], first, count: int, items: openArray[T]
+): MeasuredVec[T, M] =
+  ## Returns a vector with the `count` items starting at `first` replaced by
+  ## copies of `items`. O(log n + items.len).
   v.splice(first, count, toMeasuredVec[T, M](items))
 
-proc erase*[T, M](v: var MeasuredVec[T, M], first: int, count = 1) =
-  ## Removes `count` items starting at `first`. O(log n).
+proc erase*[T, M](v: MeasuredVec[T, M], first: int, count = 1): MeasuredVec[T, M] =
+  ## Returns a vector without the `count` items starting at `first`.
+  ## O(log n).
   v.splice(first, count, MeasuredVec[T, M]())
 
 iterator pairs*[T, M](v: MeasuredVec[T, M]): (int, T) {.canHaveSideEffects.} =

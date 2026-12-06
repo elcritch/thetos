@@ -169,3 +169,12 @@ suite "ImmStr":
       check s == "abcdefgh" and s.len == 8 and hash(s) == hash("abcdefgh")
       check $s.toCString == "abcdefgh"
       check toImmStr(initImmStrBuilder()).isEmpty
+
+  test "a moved slice is empty":
+    checkNoLeaks:
+      var slice = toImmStr("abc").slice(0 .. 1)
+      let taken = move(slice)
+      check slice.len == 0 and slice.isEmpty and $slice == "" and hash(slice) == hash(
+        ""
+      )
+      check $taken == "ab"

@@ -22,6 +22,7 @@ type
       b: box.Box[int],
       q: priorityqueue.PriorityQueue[int],
       i: immstr.ImmStr,
+      sl: immstr.ImmStrSlice,
       iv: immvec.ImmVec[int],
     ]
 
@@ -34,6 +35,7 @@ type
       b: local.Box[int],
       q: local.PriorityQueue[int],
       i: local.ImmStr,
+      sl: local.ImmStrSlice,
     ]
 
 when defined(nimony):

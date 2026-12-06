@@ -121,7 +121,7 @@ suite "MeasuredVec":
       of 2:
         let index = r.rand(model.len)
         let item = r.word()
-        v.insert(index, item)
+        v = v.insert(index, item)
         model.insert(item, index)
       of 3:
         if model.len > 0:
@@ -133,7 +133,7 @@ suite "MeasuredVec":
         if model.len > 0:
           let first = r.rand(model.high)
           let count = r.rand(min(3, model.len - first))
-          v.erase(first, count)
+          v = v.erase(first, count)
           model.delete(first ..< first + count)
       else:
         let first = r.rand(model.len)
@@ -141,7 +141,7 @@ suite "MeasuredVec":
         var items: seq[string]
         for _ in 0 ..< r.rand(5):
           items.add r.word()
-        v.splice(first, count, items)
+        v = v.splice(first, count, items)
         model[first ..< first + count] = items
       checkMatches(v, model)
 
@@ -166,7 +166,7 @@ suite "MeasuredVec":
   test "edits share structure and leave earlier versions intact":
     let original = toMeasuredVec[string, Size](["a", "bb", "ccc", "dddd"])
     var edited = original
-    edited.splice(1, 2, ["x"])
+    edited = edited.splice(1, 2, ["x"])
     check $original == "[a, bb, ccc, dddd]" and $edited == "[a, x, dddd]"
     check original.take(2) == toMeasuredVec[string, Size](["a", "bb"])
     check original.drop(3) == toMeasuredVec[string, Size](["dddd"])
@@ -181,8 +181,8 @@ suite "MeasuredVec":
     block:
       var v = toMeasuredVec[string, Size](["a", "bb", "ccc"])
       let snapshot = v
-      v.splice(1, 1, ["x", "y"])
-      v.erase(0)
+      v = v.splice(1, 1, ["x", "y"])
+      v = v.erase(0)
       check snapshot.len == 3 and v.len == 3
     check liveAllocations() == before
 

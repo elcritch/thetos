@@ -78,12 +78,13 @@ proc toImmVec*[T](items: openArray[T]): ImmVec[T] =
   if items.len == 0:
     return ImmVec[T]()
   result = newImmVec[T](items.len)
-  let n = result.node
-  let slots = n.itemArray
-  for i in 0 ..< items.len:
-    # Count the slot first so cleanup covers a copy that fails partway.
-    inc n.len
-    slots[i] = items[i]
+  resetOnCopyError(T, result):
+    let n = result.node
+    let slots = n.itemArray
+    for i in 0 ..< items.len:
+      # Count the slot first so cleanup covers a copy that fails partway.
+      inc n.len
+      slots[i] = items[i]
 
 proc len*[T](vec: ImmVec[T]): int {.inline.} =
   if vec.node == nil: 0 else: vec.node.len

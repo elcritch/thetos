@@ -26,12 +26,12 @@ proc checkVectors() =
   let found = v.seek(reachesByte(6))
   assert found.index == 1 and found.before.bytes == 4
   let snapshot = v
-  v.splice(1, 1, ["2\n"])
+  v = v.splice(1, 1, ["2\n"])
   v.add "five"
-  v.insert(0, "zero\n")
+  v = v.insert(0, "zero\n")
   assert v.len == 5 and v[0] == "zero\n" and v[^1] == "five"
   assert snapshot.len == 3 and snapshot[1] == "two\nthree\n"
-  v.erase(0, 2)
+  v = v.erase(0, 2)
   assert v.len == 3 and v[0] == "2\n"
   assert (v.take(1) & v.drop(1)) == v
 
