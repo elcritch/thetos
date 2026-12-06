@@ -90,6 +90,14 @@ proc checkEmptyAccessor() =
   except ErrorCode as error:
     assert error == ValueError
 
+proc checkSameBox() =
+  let a = box.box(@[1, 2])
+  let alias = a
+  let equal = box.box(@[1, 2])
+  assert box.sameBox(a, alias)
+  assert not box.sameBox(a, equal)
+
+checkSameBox()
 onRaiseQuit checkCopyWith()
 onRaiseQuit checkAccessors()
 checkEmptyAccessor()

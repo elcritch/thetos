@@ -9,7 +9,8 @@
 ## Thetos containers keep their elements behind raw pointers. Recognize
 ## the owning types to find those elements through aliases.
 
-import ../[box, flexvec, immstr, local, priorityqueue, triemap, trieset, trievec]
+import
+  ../[box, flexvec, immstr, immvec, local, priorityqueue, triemap, trieset, trievec]
 
 type
   DefaultContainers =
@@ -21,6 +22,7 @@ type
       b: box.Box[int],
       q: priorityqueue.PriorityQueue[int],
       i: immstr.ImmStr,
+      iv: immvec.ImmVec[int],
     ]
 
   LocalContainers =

@@ -23,7 +23,10 @@ const containerTests = [
 ]
 const threadsOffTests =
   @containerTests &
-  @["tests/tjsonutils.nim", "tests/ttrierecord.nim", "tests/tcollectionsnapshot.nim"]
+  @[
+    "tests/tjsonutils.nim", "tests/ttrierecord.nim", "tests/tcollectionsnapshot.nim",
+    "tests/tmeasuredvec.nim", "tests/timmvec.nim",
+  ]
 
 task test, "run unit tests":
   for testFile in testFiles():

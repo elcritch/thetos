@@ -180,3 +180,11 @@ suite "Box get":
     let missing: ptr int = nil
     check box(missing).get().isNone
     check box(missing).getOrDefault(addr fallback) == nil
+
+  test "sameBox compares identity, not values":
+    let a = box(@[1, 2])
+    let alias = a
+    let equal = box(@[1, 2])
+    check sameBox(a, alias)
+    check not sameBox(a, equal) and a == equal
+    check sameBox(default(Box[seq[int]]), default(Box[seq[int]]))

@@ -25,6 +25,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | `ImmVec[T]`     | (no equivalent)            | immutable vector with flat storage           |
 | `FlexVec[T]`    | `immer::flex_vector`       | relaxed radix-balanced (RRB) tree with tail |
 | `FlexDeque[T]`  | (no equivalent)            | `FlexVec` with a head buffer too            |
+| `MeasuredVec[T, M]` | (no equivalent)        | join-based AVL tree with running totals     |
 | `Box[T]`        | `immer::box`               | refcounted immutable value                  |
 | `TrieRecord[T]` | (no equivalent)            | object fields stored sparsely in a `TrieMap` |
 | `ImmStr`        | (no equivalent)            | immutable string, O(1) copies               |
@@ -62,7 +63,10 @@ Nim syntax.
 
 Use `toImmVec` to freeze a sequence or copy an open array into a fixed-length
 vector. `ImmVec` shares its contiguous storage in O(1) and supports O(1)
-indexing. A nonempty sequence passed with `move` reuses its buffer.
+indexing. Its length and items share one allocation, so reading an item
+follows one pointer. The items of a sequence passed with `move` move into
+that allocation without being copied, and the sequence's spare capacity is
+not kept. `sameVec(a, b)` checks in O(1) whether two vectors share storage.
 
 ## How updates work
 
@@ -478,6 +482,55 @@ let flat: FlexVec[int] = toFlexVec(queue) # O(log n); toFlexDeque is O(1)
 assert flat.len == 3
 ```
 
+## MeasuredVec
+
+`MeasuredVec[T, M]` is a persistent vector that keeps running totals of a
+measure of its items. The caller defines `measure(item: T): M` for the item
+type; `M` needs `+`, and `default(M)` is its zero. Each item is measured
+once when it is added, and each subtree caches its count and total, so
+`sumBefore(i)` (the total before an index) and `seek` (the first index where
+a running total reaches a target) take O(log n), along with indexing,
+`insert`, `erase`, `[]=`, `splice`, `take`, `drop` and concatenation. Use it
+for a list of chunks, such as the pieces of a document, where a position in
+the whole (a byte offset, a line, a scroll offset) must map to a chunk and
+back.
+
+```nim
+import std/strutils
+import thetos
+
+type Size = object
+  bytes, lines: int
+
+proc `+`(a, b: Size): Size =
+  Size(bytes: a.bytes + b.bytes, lines: a.lines + b.lines)
+
+proc measure(text: string): Size =
+  Size(bytes: text.len, lines: text.count('\n'))
+
+var pieces = toMeasuredVec[string, Size](["one\n", "two\nthree\n", "four"])
+assert pieces.total == Size(bytes: 18, lines: 3)
+assert pieces.sumBefore(2).bytes == 14
+# The piece holding byte 6, and the byte where that piece starts:
+let found = pieces.seek(proc(sum: Size): bool = sum.bytes > 6)
+assert found.index == 1 and found.before.bytes == 4
+pieces.splice(1, 1, ["2\n"])                 # earlier copies are unchanged
+```
+
+`seek(reached)` returns the first index whose running total, through its own
+item, satisfies `reached`, and the total before it, or `(len, total)` when
+none does. `reached` must stay true once it becomes true as the total grows.
+On Nimony, `reached` is a `{.closure.}` proc.
+
+The items live in a join-based AVL tree of `Box` nodes, two allocations per
+item. It suits lists of hundreds to thousands of larger items; for many small
+items without measures, `FlexVec` is denser and faster.
+
+API: `initMeasuredVec`, `toMeasuredVec`, `len`, `isEmpty`, `[]` (also `^i`),
+`measureAt`, `total`, `sumBefore`, `seek`, `add` (an item or another vector),
+`&`, `insert`, `[]=`, `erase`, `splice`, `take`, `drop`, `items`, `pairs`,
+`==`, `$`.
+
 ## ImmStr
 
 `ImmStr` is an immutable string whose bytes live in one reference-counted
@@ -502,9 +555,9 @@ counts[name] = 1
 assert counts["wörld"] == 1                   # probe directly with a string
 ```
 
-Maps with `ImmStr` keys accept plain `string` probes in `[]`, `in`,
-`hasKey`, `get`, and `getOrDefault`. Reading a JSON object member by
-name uses the same lookup and avoids allocating a temporary key.
+Maps with `ImmStr` keys accept plain `string` and `ImmStrSlice` probes in
+`[]`, `in`, `hasKey`, `get`, and `getOrDefault`. Reading a JSON object
+member by name uses the same lookup and avoids allocating a temporary key.
 
 Like `string`, an `ImmStr` holds bytes, so UTF-8 text works as usual:
 `len` and indexing count bytes, and `runes`, `runeLen` and `validateUtf8`
@@ -516,13 +569,43 @@ owning `ImmStr` alive and treat the C pointer as read-only. Building a new strin
 `ImmStr.toOpenArray()` was removed because experimental byte views could expose
 mutable access to shared storage.
 
+### Slices and builders
+
+`slice` returns an `ImmStrSlice`: a byte range that shares the string's
+storage, so taking or copying one is a reference count increment. A slice
+keeps its whole string alive. It reads like an `ImmStr` (`len`, `[]`, `$`,
+`items`, `runes`, `find`, `startsWith`, `==`, `cmp`, `hash`), its hash equals
+the hash of the same bytes as a string, and `dest.add slice` appends its
+bytes to a `string` without a temporary. `toImmStr(slice)` shares storage
+when the slice covers its whole string and copies otherwise.
+
+`ImmStrBuilder` writes bytes straight into an `ImmStr`'s allocation.
+`toImmStr(move builder)` freezes them without copying and returns spare
+capacity to the allocator. A builder has one owner and cannot be copied.
+
+```nim
+let text = toImmStr("see #usage")
+let id = text.slice(5 .. ^1)                  # shares text's bytes
+let anchors = toTrieMap({toImmStr("usage"): 3})
+assert anchors[id] == 3                       # probes without copying
+
+var builder = initImmStrBuilder()
+builder.add "section-"
+builder.add id
+let label = toImmStr(move builder)            # no copy
+assert label == "section-usage"
+```
+
 Nim's C-family backends use the platform's `memchr` for character and one-byte
 pattern searches.
 
 API: `toImmStr`, `len`, `[]` (also `^i` and slices), `isEmpty`,
 `toCString`, `$`, `items`, `pairs`, `runes`, `runeLen`,
 `validateUtf8`, `&`, `find`, `contains`/`in`, `startsWith`, `endsWith`,
-`==`, `cmp`, `<`, `<=`, `hash`.
+`==`, `cmp`, `<`, `<=`, `hash`, `add` to a `string`, `slice`, `toSlice`.
+`ImmStrSlice` has the same reading API plus `slice` and `toImmStr`.
+`ImmStrBuilder`: `initImmStrBuilder`, `reserve`, `add`, `len`, `[]`,
+`setLen`, `toImmStr`.
 
 ## FlexStr
 
@@ -695,8 +778,13 @@ Every `copyWith` or `update` copies the whole value unless it can be moved, and
 `TrieMap` and the other thetos containers for large fields: they copy in
 O(1).
 
+`sameBox(a, b)` checks identity: whether two boxes share one allocation.
+Unlike `==` it never compares values, so a cache can use it to confirm that a
+value is the very one it saw.
+
 API: `box`, `[]`, `unsafeGet`, `get`, `getOrDefault`, `mget`, `copyWith`,
-`update`, `updateIt`, `unbox`, `isEmpty`, `boxAccessors`, `==`, `hash`, `$`.
+`update`, `updateIt`, `unbox`, `isEmpty`, `sameBox`, `boxAccessors`, `==`,
+`hash`, `$`.
 
 ## TrieRecord
 
@@ -1047,6 +1135,9 @@ and both lock modules. CI uses Nimony 0.6.5 at commit `7c20d20f7`.
   generates the usual field getters.
 * `JsonParsingError` maps to Nimony's `ValueError` code. `toJsonNode`
   returns an independent cursor-backed `std/json` node.
+* `MeasuredVec.seek` takes a `{.closure.}` proc on Nimony. Declare the
+  `measure` proc and the measure type's `+` at module scope, where the
+  vector's procs can find them.
 * Direct calls such as `pushBack[string](v, s)` work. Nimony 0.6.5 can
   fail during code generation when a partially specialized FlexVec proc
   is assigned to a variable, such as `let append = flexvec.pushBack[string]`.

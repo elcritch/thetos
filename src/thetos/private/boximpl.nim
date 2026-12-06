@@ -69,6 +69,12 @@ proc isEmpty*[T](b: Box[T]): bool {.inline.} =
   ## True for a default-initialized or moved-from box.
   b.node == nil
 
+proc sameBox*[T](a, b: Box[T]): bool {.inline.} =
+  ## True when `a` and `b` share one allocation, or are both empty. Unlike
+  ## `==`, this never compares values: equal values in separate boxes are
+  ## not the same box.
+  a.node == b.node
+
 proc raiseEmptyBox() {.noinline, noreturn, canRaise.} =
   when defined(nimony):
     raise ValueError
