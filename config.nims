@@ -21,7 +21,9 @@ const containerTests = [
   "tests/tflexdeque.nim", "tests/tbox.nim", "tests/timmstr.nim", "tests/tflexstr.nim",
   "tests/tpriorityqueue.nim",
 ]
-const threadsOffTests = @containerTests & "tests/tjsonutils.nim" & "tests/ttrierecord.nim"
+const threadsOffTests =
+  @containerTests &
+  @["tests/tjsonutils.nim", "tests/ttrierecord.nim", "tests/tcollectionsnapshot.nim"]
 
 task test, "run unit tests":
   for testFile in testFiles():

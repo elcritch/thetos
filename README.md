@@ -1014,9 +1014,11 @@ automatically. Nothing in the API changes, and `Atom` still works.
 
 ## Shared memory
 
-The experimental `thetos/shm/vecsnapshot` API shares read-only `TrieVec[uint32]`
-snapshots across processes on POSIX and Windows. See the
-[shared memory guide](docs/shared_memory.md) for examples and usage details.
+On Nim 2, `thetos/shm/collections` shares read-only vectors, maps, and sets
+across processes on little-endian POSIX and Windows hosts. Readers can
+look up entries and open nested collection views directly in the mapping.
+`thetos/shm/vecsnapshot` also provides a fixed-width `TrieVec[uint32]` format
+that works on Nim 2 and Nimony. See the [shared memory guide](docs/shared_memory.md).
 
 ## Known limitations
 

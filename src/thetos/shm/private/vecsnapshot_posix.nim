@@ -55,11 +55,11 @@ proc mapBytes(fd: cint, size: int, protection: cint): Mapping {.canRaise.} =
 proc writeAllAt(fd: cint, data: Bytes, size, offset: int) {.canRaise.} =
   var written = 0
   while written < size:
+    let chunk = min(size - written, 1024 * 1024 * 1024)
     when defined(nimony):
-      let n =
-        pwrite(fd, addr data[written], csize_t(size - written), Off(offset + written))
+      let n = pwrite(fd, addr data[written], csize_t(chunk), Off(offset + written))
     else:
-      let n = pwrite(fd, addr data[written], size - written, Off(offset + written))
+      let n = pwrite(fd, addr data[written], chunk, Off(offset + written))
     if n == 0:
       raiseOSError(OSErrorCode(EIO), "empty write to snapshot destination")
     if n < 0:
@@ -69,26 +69,14 @@ proc writeAllAt(fd: cint, data: Bytes, size, offset: int) {.canRaise.} =
     else:
       written += n
 
-proc writeFileSnapshot(fd: cint, values: TrieVec[uint32], count: uint64) {.canRaise.} =
-  var offset = 0
-  # Grow the empty file in order. Each offset is also EOF for Linux O_APPEND.
-  for data, size in encodedChunks(values, count):
-    writeAllAt(fd, data, size, offset)
-    offset += size
-
+proc flushSnapshotFile(fd: cint) {.canRaise.} =
   # Buffered writes can defer storage errors until writeback.
   while fsync(fd) == -1:
     let error = osLastError()
     if error != OSErrorCode(EINTR):
       raiseOSError(error)
 
-proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) {.canRaise.} =
-  ## Writes one snapshot into a fresh, exclusively held, empty read/write
-  ## descriptor. Borrows `fd` and preserves its file offset. Publish the
-  ## descriptor only after success. File-backed writes check for writeback
-  ## errors before returning. Discard the destination if writing fails.
-  ## Raises `ValueError` for a nonempty destination or unrepresentable length,
-  ## and `OSError` for system call failures.
+template writeSnapshotDestination(fd, size, writeMapping, writeFile: untyped) =
   let info = backingStat(fd)
   if info.st_size != 0:
     invalidSnapshot("snapshot destination must be empty")
@@ -97,8 +85,7 @@ proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) {.canRaise.} =
     raiseOSError(osLastError())
   if (flags and O_ACCMODE) != O_RDWR:
     raiseOSError(OSErrorCode(EACCES), "snapshot destination needs read/write access")
-  let count = uint64(values.len)
-  let size = snapshotSize(count)
+  let bytes = size
   let nativeShm = isNativeShm(fd, info)
   if not nativeShm and not S_ISREG(info.st_mode):
     raiseOSError(
@@ -113,13 +100,31 @@ proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) {.canRaise.} =
       discard ftruncate(fd, Off(0))
   if nativeShm:
     # Native shared-memory descriptors have no filesystem writeback.
-    if ftruncate(fd, Off(size)) == -1:
+    if ftruncate(fd, Off(bytes)) == -1:
       raiseOSError(osLastError())
-    let mapping = mapBytes(fd, size, PROT_READ or PROT_WRITE)
-    writeMappedSnapshot(mapping, values, count)
+    let mapping {.inject.} = mapBytes(fd, bytes, PROT_READ or PROT_WRITE)
+    writeMapping
   else:
-    writeFileSnapshot(fd, values, count)
+    writeFile
+    flushSnapshotFile(fd)
   complete = true
+
+proc writeUint32Snapshot*(fd: cint, values: TrieVec[uint32]) {.canRaise.} =
+  ## Writes one snapshot into a fresh, exclusively held, empty read/write
+  ## descriptor. Borrows `fd` and preserves its file offset. Publish the
+  ## descriptor only after success. File-backed writes check for writeback
+  ## errors before returning. Discard the destination if writing fails.
+  ## Raises `ValueError` for a nonempty destination or unrepresentable length,
+  ## and `OSError` for system call failures.
+  let count = uint64(values.len)
+  writeSnapshotDestination(fd, snapshotSize(count)):
+    writeMappedSnapshot(mapping, values, count)
+  do:
+    var offset = 0
+    # Grow the empty file in order. Each offset is also EOF for Linux O_APPEND.
+    for data, size in encodedChunks(values, count):
+      writeAllAt(fd, data, size, offset)
+      offset += size
 
 proc openUint32Snapshot*(fd: cint): Uint32Snapshot {.canRaise.} =
   ## Validates and maps an immutable snapshot. Borrows `fd` without seeking.
