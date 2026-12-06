@@ -281,3 +281,366 @@ proc endsWith*(s: ImmStr, suffix: openArray[char]): bool =
     cmpMem(addr s.node.strBytes[s.len - suffix.len], unsafeAddr suffix[0], suffix.len) ==
     0
   )
+
+type
+  ImmStrSlice* = object
+    ## A byte range of an `ImmStr` that shares its storage. Copying one is a
+    ## reference count increment. A slice keeps the whole string alive.
+    ## `default(ImmStrSlice)` is empty.
+    node: ptr ImmStrNode
+    first: int
+    size: int
+
+  ImmStrBuilder* = object
+    ## Builds an `ImmStr` in place. `toImmStr` freezes the bytes where they
+    ## are unless more than a quarter of the capacity is spare. A builder has
+    ## one owner and cannot be copied.
+    node: ptr ImmStrNode ## Owned alone; `node.len` counts the bytes written.
+    capacity: int
+
+proc `=destroy`*(s: ImmStrSlice) =
+  if s.node != nil and dropRef(s.node):
+    freeRaw(s.node)
+
+proc `=wasMoved`*(s: var ImmStrSlice) =
+  s.node = nil
+  s.first = 0
+  s.size = 0
+
+proc `=dup`*(s: ImmStrSlice): ImmStrSlice =
+  if s.node != nil:
+    retain(s.node)
+  when defined(nimony):
+    result = ImmStrSlice(node: s.node, first: s.first, size: s.size)
+  else:
+    result.node = s.node
+    result.first = s.first
+    result.size = s.size
+
+proc `=copy`*(dst: var ImmStrSlice, src: ImmStrSlice) =
+  if src.node != nil:
+    retain(src.node)
+  `=destroy`(dst)
+  dst.node = src.node
+  dst.first = src.first
+  dst.size = src.size
+
+proc newSlice(node: ptr ImmStrNode, first, size: int): ImmStrSlice =
+  if size <= 0 or node == nil:
+    return ImmStrSlice()
+  retain(node)
+  ImmStrSlice(node: node, first: first, size: size)
+
+template sliceBytes(s: ImmStrSlice): ptr UncheckedArray[char] =
+  # Only for slices with `size > 0`.
+  cast[ptr UncheckedArray[char]](addr s.node.strBytes[s.first])
+
+template borrowBytes(s: ImmStrSlice): untyped =
+  # For internal calls that read the bytes while the owner remains alive.
+  system.toOpenArray(
+    cast[ptr UncheckedArray[char]](if s.size == 0:
+      cast[pointer](toCString(ImmStr()))
+    else:
+      cast[pointer](s.sliceBytes)),
+    0,
+    s.size - 1,
+  )
+
+func len*(s: ImmStrSlice): int {.inline.} =
+  ## Length in bytes.
+  s.size
+
+proc high*(s: ImmStrSlice): int {.inline.} =
+  s.size - 1
+
+proc low*(s: ImmStrSlice): int {.inline.} =
+  0
+
+proc isEmpty*(s: ImmStrSlice): bool {.inline.} =
+  s.size == 0
+
+proc toSlice*(s: ImmStr): ImmStrSlice =
+  ## All of `s` as a slice.
+  newSlice(s.node, 0, s.len)
+
+proc slice*(s: ImmStr, first, last: int): ImmStrSlice =
+  ## Bytes `first .. last` of `s`, sharing its storage. Empty when
+  ## `last < first`. Keep bounds on UTF-8 code point boundaries.
+  if last < first:
+    return ImmStrSlice()
+  if first < 0 or first >= s.len:
+    raiseIndex(first, s.len)
+  if last >= s.len:
+    raiseIndex(last, s.len)
+  newSlice(s.node, first, last - first + 1)
+
+proc slice*[U, V: Ordinal](s: ImmStr, x: HSlice[U, V]): ImmStrSlice =
+  ## Bytes `x.a .. x.b` (`^i` allowed) of `s`, sharing its storage.
+  let a = (when U is BackwardsIndex: s.len - int(x.a) else: int(x.a))
+  let b = (when V is BackwardsIndex: s.len - int(x.b) else: int(x.b))
+  s.slice(a, b)
+
+proc slice*(s: ImmStrSlice, first, last: int): ImmStrSlice =
+  ## Bytes `first .. last` of the slice, sharing its storage.
+  if last < first:
+    return ImmStrSlice()
+  if first < 0 or first >= s.size:
+    raiseIndex(first, s.size)
+  if last >= s.size:
+    raiseIndex(last, s.size)
+  newSlice(s.node, s.first + first, last - first + 1)
+
+proc slice*[U, V: Ordinal](s: ImmStrSlice, x: HSlice[U, V]): ImmStrSlice =
+  let a = (when U is BackwardsIndex: s.size - int(x.a) else: int(x.a))
+  let b = (when V is BackwardsIndex: s.size - int(x.b) else: int(x.b))
+  s.slice(a, b)
+
+proc `[]`*(s: ImmStrSlice, i: Natural): char {.inline.} =
+  ## Byte `i` of the slice.
+  if cast[uint](i) >= uint(s.size):
+    raiseIndex(i, s.size)
+  s.sliceBytes[i]
+
+proc `[]`*(s: ImmStrSlice, i: BackwardsIndex): char {.inline.} =
+  let index = s.size - int(i)
+  if index < 0:
+    raiseIndex(index, s.size)
+  s[Natural(index)]
+
+proc `$`*(s: ImmStrSlice): string =
+  ## Copies the bytes into a Nim `string`.
+  when defined(nimony):
+    result = ""
+    if s.size > 0:
+      let dest = beginStore(result, s.size)
+      copyMem(dest, s.sliceBytes, s.size)
+      endStore(result)
+  else:
+    result = newString(s.size)
+    if s.size > 0:
+      copyMem(addr result[0], s.sliceBytes, s.size)
+
+proc toImmStr*(s: ImmStrSlice): ImmStr =
+  ## The slice as a string. Shares the storage when the slice covers its
+  ## whole string, and copies otherwise.
+  if s.size == 0:
+    return ImmStr()
+  if s.first == 0 and s.size == s.node.len:
+    retain(s.node)
+    return ImmStr(node: s.node)
+  let n = newImmStrNode(s.size)
+  copyMem(n.strBytes, s.sliceBytes, s.size)
+  ImmStr(node: n)
+
+proc add*(dest: var string, s: ImmStrSlice) =
+  ## Appends the slice's bytes to `dest`.
+  when defined(nimony):
+    for i in 0 ..< s.size:
+      dest.add s.sliceBytes[i]
+  else:
+    if s.size > 0:
+      let start = dest.len
+      dest.setLen(start + s.size)
+      copyMem(addr dest[start], s.sliceBytes, s.size)
+
+proc add*(dest: var string, s: ImmStr) =
+  ## Appends the string's bytes to `dest`.
+  dest.add s.toSlice()
+
+iterator items*(s: ImmStrSlice): char =
+  let keep = s
+  for i in 0 ..< keep.size:
+    yield keep.sliceBytes[i]
+
+iterator pairs*(s: ImmStrSlice): (int, char) =
+  let keep = s
+  for i in 0 ..< keep.size:
+    yield (i, keep.sliceBytes[i])
+
+iterator runes*(s: ImmStrSlice): Rune =
+  ## The UTF-8 code points.
+  let keep = s
+  var i = 0
+  while i < keep.size:
+    var r: Rune
+    fastRuneAt(borrowBytes(keep), i, r, true)
+    yield r
+
+proc runeLen*(s: ImmStrSlice): int =
+  ## Number of UTF-8 code points.
+  runeLen(borrowBytes(s))
+
+proc validateUtf8*(s: ImmStrSlice): int =
+  ## The byte index of the first invalid UTF-8 sequence, or -1.
+  validateUtf8(borrowBytes(s))
+
+proc hash*(s: ImmStrSlice): Hash =
+  ## Equal to `hash` of an `ImmStr` or `string` with the same bytes, so a
+  ## slice can probe maps keyed by `ImmStr`. Not cached.
+  when defined(nimony):
+    var h: Hash = 0
+    for i in 0 ..< s.size:
+      h = h !& uint(s.sliceBytes[i])
+    !$h
+  else:
+    if s.size == 0:
+      hash("")
+    else:
+      hash(toOpenArray(s.sliceBytes, 0, s.size - 1))
+
+proc cmp*(a, b: ImmStrSlice): int =
+  let n = min(a.size, b.size)
+  if n > 0 and not (a.node == b.node and a.first == b.first):
+    result = cmpMem(a.sliceBytes, b.sliceBytes, n)
+    if result != 0:
+      return
+  result = cmp(a.size, b.size)
+
+proc `==`*(a, b: ImmStrSlice): bool =
+  a.size == b.size and (
+    a.size == 0 or (a.node == b.node and a.first == b.first) or
+    cmpMem(a.sliceBytes, b.sliceBytes, a.size) == 0
+  )
+
+proc `==`*(a: ImmStrSlice, b: openArray[char]): bool =
+  a.size == b.len and (
+    a.size == 0 or cmpMem(a.sliceBytes, unsafeAddr b[0], a.size) == 0
+  )
+
+proc `==`*(a: openArray[char], b: ImmStrSlice): bool {.inline.} =
+  b == a
+
+proc `==`*(a: ImmStr, b: ImmStrSlice): bool =
+  a.toSlice() == b
+
+proc `==`*(a: ImmStrSlice, b: ImmStr): bool {.inline.} =
+  b == a
+
+proc `<`*(a, b: ImmStrSlice): bool {.inline.} =
+  cmp(a, b) < 0
+
+proc `<=`*(a, b: ImmStrSlice): bool {.inline.} =
+  cmp(a, b) <= 0
+
+proc find*(s: ImmStrSlice, c: char, start: Natural = 0): int =
+  ## Byte index in the slice of the first `c` at or after `start`, or -1.
+  for i in int(start) ..< s.size:
+    if s.sliceBytes[i] == c:
+      return i
+  -1
+
+proc find*(s: ImmStrSlice, sub: openArray[char], start: Natural = 0): int =
+  ## Byte index in the slice of the first `sub` at or after `start`, or -1.
+  if sub.len == 0:
+    return (if start <= s.size: int(start) else: -1)
+  var i = int(start)
+  while i <= s.size - sub.len:
+    if s.sliceBytes[i] == sub[0] and
+        cmpMem(addr s.sliceBytes[i], unsafeAddr sub[0], sub.len) == 0:
+      return i
+    inc i
+  -1
+
+proc contains*(s: ImmStrSlice, sub: openArray[char]): bool {.inline.} =
+  s.find(sub) >= 0
+
+proc contains*(s: ImmStrSlice, c: char): bool {.inline.} =
+  s.find(c) >= 0
+
+proc startsWith*(s: ImmStrSlice, prefix: openArray[char]): bool =
+  prefix.len <= s.size and
+    (prefix.len == 0 or cmpMem(s.sliceBytes, unsafeAddr prefix[0], prefix.len) == 0)
+
+proc endsWith*(s: ImmStrSlice, suffix: openArray[char]): bool =
+  suffix.len <= s.size and (
+    suffix.len == 0 or
+    cmpMem(addr s.sliceBytes[s.size - suffix.len], unsafeAddr suffix[0], suffix.len) == 0
+  )
+
+proc `=destroy`*(b: ImmStrBuilder) =
+  if b.node != nil:
+    freeRaw(b.node)
+
+proc `=wasMoved`*(b: var ImmStrBuilder) =
+  b.node = nil
+  b.capacity = 0
+
+proc `=copy`*(dst: var ImmStrBuilder, src: ImmStrBuilder) {.error.}
+proc `=dup`*(src: ImmStrBuilder): ImmStrBuilder {.error.}
+
+func len*(b: ImmStrBuilder): int {.inline.} =
+  ## Bytes written so far.
+  if b.node == nil: 0 else: b.node.len
+
+proc reserve*(b: var ImmStrBuilder, capacity: int) =
+  ## Make room for at least `capacity` bytes in total.
+  if capacity <= b.capacity:
+    return
+  let size = sizeof(ImmStrNode) + capacity + 1
+  if b.node == nil:
+    b.node = cast[ptr ImmStrNode](allocRawUninit(size))
+    initRc(b.node)
+    b.node.len = 0
+  else:
+    b.node = cast[ptr ImmStrNode](reallocRaw(b.node, size))
+  b.capacity = capacity
+
+proc initImmStrBuilder*(capacity = 0): ImmStrBuilder =
+  ## A builder with room for `capacity` bytes before it grows.
+  result = ImmStrBuilder()
+  if capacity > 0:
+    result.reserve(capacity)
+
+proc grow(b: var ImmStrBuilder, extra: int) {.inline.} =
+  let needed = b.len + extra
+  if needed > b.capacity:
+    b.reserve(max(needed, max(2 * b.capacity, 16)))
+
+proc `[]`*(b: ImmStrBuilder, i: Natural): char {.inline.} =
+  if cast[uint](i) >= uint(b.len):
+    raiseIndex(i, b.len)
+  b.node.strBytes[i]
+
+proc add*(b: var ImmStrBuilder, c: char) =
+  b.grow(1)
+  b.node.strBytes[b.node.len] = c
+  inc b.node.len
+
+proc add*(b: var ImmStrBuilder, s: openArray[char]) =
+  if s.len > 0:
+    b.grow(s.len)
+    copyMem(addr b.node.strBytes[b.node.len], unsafeAddr s[0], s.len)
+    b.node.len += s.len
+
+proc add*(b: var ImmStrBuilder, s: ImmStrSlice) =
+  if s.size > 0:
+    b.grow(s.size)
+    copyMem(addr b.node.strBytes[b.node.len], s.sliceBytes, s.size)
+    b.node.len += s.size
+
+proc add*(b: var ImmStrBuilder, s: ImmStr) =
+  b.add s.toSlice()
+
+proc setLen*(b: var ImmStrBuilder, len: Natural) =
+  ## Shorten the bytes written to `len`.
+  if len > b.len:
+    raiseIndex(len, b.len + 1)
+  if b.node != nil:
+    b.node.len = len
+
+proc toImmStr*(b: sink ImmStrBuilder): ImmStr =
+  ## Freeze the builder's bytes as an `ImmStr`. Up to a quarter of the
+  ## capacity may be spare and is kept, so the bytes stay where they are.
+  ## More slack is trimmed with `realloc`, which may copy them; reserve the
+  ## final size up front to avoid that.
+  let size = b.len
+  if size == 0:
+    return ImmStr()
+  var node = b.node
+  b.node = nil
+  if b.capacity - size > b.capacity div 4:
+    node = cast[ptr ImmStrNode](reallocRaw(node, sizeof(ImmStrNode) + size + 1))
+  b.capacity = 0
+  node.strBytes[size] = '\0'
+  node.hash.store(0, moRelaxed)
+  ImmStr(node: node)

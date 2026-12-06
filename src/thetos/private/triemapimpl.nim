@@ -60,6 +60,13 @@ proc contains*[V](m: TrieMap[ImmStr, V], key: string): bool =
 proc hasKey*[V](m: TrieMap[ImmStr, V], key: string): bool =
   m.contains(key)
 
+proc contains*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice): bool =
+  ## Probes an immutable-string key with a slice, without copying it.
+  m.findEntry(key) != nil
+
+proc hasKey*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice): bool =
+  m.contains(key)
+
 proc requireEntry[K, V, Q](
     m: TrieMap[K, V], key: Q
 ): ptr MapEntry[K, V] {.inline, canRaise.} =
@@ -73,6 +80,9 @@ proc `[]`*[K, V](m: TrieMap[K, V], key: K): lent V {.inline, canRaise.} =
   m.requireEntry(key).value
 
 proc `[]`*[V](m: TrieMap[ImmStr, V], key: string): lent V {.inline, canRaise.} =
+  m.requireEntry(key).value
+
+proc `[]`*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice): lent V {.inline, canRaise.} =
   m.requireEntry(key).value
 
 proc findWritableValueImpl[K, V, Q](m: var TrieMap[K, V], key: Q): ptr V =
@@ -102,6 +112,12 @@ proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: string, def: V): V =
 proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: string): V =
   getOrDefault(m, key, default(V))
 
+proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice, def: V): V =
+  m.valueOrDefault(key, def)
+
+proc getOrDefault*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice): V =
+  getOrDefault(m, key, default(V))
+
 proc valueOption[K, V, Q](m: TrieMap[K, V], key: Q): Option[V] {.inline.} =
   let e = m.findEntry(key)
   if e == nil:
@@ -113,6 +129,9 @@ proc get*[K, V](m: TrieMap[K, V], key: K): Option[V] =
   m.valueOption(key)
 
 proc get*[V](m: TrieMap[ImmStr, V], key: string): Option[V] =
+  m.valueOption(key)
+
+proc get*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice): Option[V] =
   m.valueOption(key)
 
 when not defined(nimony):

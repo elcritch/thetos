@@ -53,6 +53,14 @@ proc allocRawUninit*(size: int): pointer {.inline.} =
   else:
     alloc(size)
 
+proc reallocRaw*(p: pointer, size: int): pointer {.inline.} =
+  ## Resizes an allocation from `allocRaw` or `allocRawUninit`, keeping its
+  ## first `size` bytes. Bytes past the old size are not zeroed.
+  when thetosAtomicRc and not defined(nimony):
+    reallocShared(p, size)
+  else:
+    realloc(p, size)
+
 proc freeRaw*(p: pointer) {.inline.} =
   when defined(thetosTrackAllocs):
     discard liveAllocs.fetchSub(1, moRelaxed)

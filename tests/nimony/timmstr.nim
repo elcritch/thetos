@@ -46,6 +46,27 @@ proc checkStrings() =
   worker.join()
   assert $shared.output == "hello, wörld!"
 
+proc checkSlicesAndBuilder() =
+  let s = toImmStr("hello, wörld")
+  let world = s.slice(7 .. s.len - 1)
+  assert world.len == 6 and $world == "wörld" and world.runeLen == 5
+  assert world == "wörld" and world == toImmStr("wörld")
+  assert hash(world) == hash(toImmStr("wörld"))
+  assert world.find("ld") == 4 and world.startsWith("wö") and world.endsWith("ld")
+  assert $world.slice(1, 2) == "ö" and world[0] == 'w'
+  assert toImmStr(s.toSlice()) == s and toImmStr(world) == "wörld"
+  var text = "say "
+  text.add s.slice(0, 4)
+  assert text == "say hello"
+  var builder = initImmStrBuilder(2)
+  builder.add "abc"
+  builder.add 'd'
+  builder.add world
+  builder.setLen(5)
+  let built = toImmStr(move builder)
+  assert built == "abcdw" and built.len == 5 and hash(built) == hash(toImmStr("abcdw"))
+
 let before = liveAllocations()
 checkStrings()
+checkSlicesAndBuilder()
 assert liveAllocations() == before

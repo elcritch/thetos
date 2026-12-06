@@ -119,6 +119,17 @@ suite "TrieMap":
     let m = toTrieMap({toImmStr("k"): 5})
     check lookup(m, "k") == 5 and lookup(m, "x") == -1
 
+  test "slices probe ImmStr keys without copying":
+    let m = toTrieMap({toImmStr("intro"): 1, toImmStr("usage"): 2})
+    let text = toImmStr("see #usage or #intro")
+    let usage = text.slice(5 .. 9)
+    check usage in m and m.hasKey(usage) and m[usage] == 2
+    check m.get(text.slice(15 .. 19)).get == 1
+    check m.getOrDefault(text.slice(0 .. 2), 7) == 7
+    check text.slice(0 .. 2) notin m
+    expect KeyError:
+      discard m[text.slice(0 .. 2)]
+
   test "get represents a stored nil as none":
     var fallback: int
     let missing: ptr int = nil

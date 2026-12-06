@@ -116,3 +116,65 @@ suite "ImmStr":
           c = char(r.rand(255))
         let s = toImmStr(x)
         check $s == x and s.len == x.len and hash(s) == hash(x)
+
+  test "slices share their string's storage":
+    checkNoLeaks:
+      let s = toImmStr("hello, wörld")
+      let world = s.slice(7 .. ^1)
+      check world.len == 6 and $world == "wörld" and world.runeLen == 5
+      check world == "wörld" and "wörld" == world
+      check world == toImmStr("wörld") and toImmStr("wörld") == world
+      check world[0] == 'w' and world[^1] == 'd'
+      check hash(world) == hash("wörld") and hash(world) == hash(toImmStr("wörld"))
+      check world.find('r') == 3 and world.find("ld") == 4 and world.find('x') == -1
+      check world.startsWith("wö") and world.endsWith("ld") and "rl" in world
+      check $world.slice(1 .. 2) == "ö"
+      check s.toSlice() == s and s.slice(3, 2).isEmpty
+      check cmp(s.slice(1 .. 2), s.slice(0 .. 1)) < 0 and
+        s.slice(1 .. 2) < s.slice(0 .. 1)
+      var bytes: seq[char]
+      for c in s.slice(0 .. 4):
+        bytes.add c
+      check bytes == @['h', 'e', 'l', 'l', 'o']
+      var text = "say "
+      text.add s.slice(0 .. 4)
+      check text == "say hello"
+      expect IndexDefect:
+        discard s.slice(0 .. s.len)
+      expect IndexDefect:
+        discard world[6]
+
+  test "a slice keeps its string alive and converts back without copying when whole":
+    checkNoLeaks:
+      var s = toImmStr("abcdef")
+      let middle = s.slice(2 .. 3)
+      let whole = s.toSlice()
+      s = ImmStr()
+      check $middle == "cd"
+      check toImmStr(middle) == "cd"
+      let back = toImmStr(whole)
+      check back == "abcdef"
+      check back.toCString == whole.toImmStr.toCString
+
+  test "a builder freezes its bytes without copying them":
+    checkNoLeaks:
+      var builder = initImmStrBuilder(4)
+      builder.add "abc"
+      builder.add 'd'
+      builder.add toImmStr("efgh")
+      builder.add toImmStr("xyz").slice(1 .. 2)
+      check builder.len == 10 and builder[9] == 'z'
+      builder.setLen(8)
+      let s = toImmStr(move builder)
+      check s == "abcdefgh" and s.len == 8 and hash(s) == hash("abcdefgh")
+      check $s.toCString == "abcdefgh"
+      check toImmStr(initImmStrBuilder()).isEmpty
+
+  test "a moved slice is empty":
+    checkNoLeaks:
+      var slice = toImmStr("abc").slice(0 .. 1)
+      let taken = move(slice)
+      check slice.len == 0 and slice.isEmpty and $slice == "" and hash(slice) == hash(
+        ""
+      )
+      check $taken == "ab"

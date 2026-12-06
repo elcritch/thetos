@@ -29,6 +29,9 @@ type
 
 when not holdsLocalContainers(Derived):
   {.error: "Atom must detect local containers through inheritance and variants".}
+when not holdsLocalContainers(local.ImmStrSlice) or
+    holdsLocalContainers(thetos.ImmStrSlice):
+  {.error: "Atom must detect thread-local string slices".}
 when not holdsLocalContainers(local.FlexDeque[int]):
   {.error: "Atom must detect aliases of local generic containers".}
 when not holdsNimRefs(Derived) or not holdsNimRefs(Closure) or holdsNimRefs(PlainProc):

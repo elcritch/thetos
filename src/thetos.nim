@@ -11,6 +11,8 @@
 ## * `PriorityQueue[T] <thetos/priorityqueue.html>`_: meldable min-priority queue
 ## * `TrieVec[T] <thetos/trievec.html>`_: radix-balanced vector
 ## * `ImmVec[T] <thetos/immvec.html>`_: immutable vector with flat storage
+## * `MeasuredVec[T, M] <thetos/measuredvec.html>`_: persistent vector with
+##   running totals of its items' measures, for O(log n) offset lookups
 ## * `FlexVec[T] <thetos/flexvec.html>`_: relaxed radix-balanced vector with
 ##   O(log n) concatenation and slicing, and `FlexDeque[T]`, the same with
 ##   amortized O(1) `pushFront`
@@ -38,11 +40,14 @@
 import
   thetos/[
     triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
-    flexvec, immvec, box, atom, immstr, flexstr, priorityqueue,
+    flexvec, immvec, measuredvec, atom, immstr, flexstr, priorityqueue,
   ]
+# Imported under another name, so that `thetos.box` names the proc rather than
+# also naming the module.
+import thetos/box as boxes
 export
   triemap, orderedmap, triemultimap, triebag, trieset, sortedmap, sortedset, trievec,
-  flexvec, immvec, box, atom, immstr, flexstr, priorityqueue
+  flexvec, immvec, measuredvec, boxes, atom, immstr, flexstr, priorityqueue
 
 when not defined(nimony):
   import thetos/trierecord

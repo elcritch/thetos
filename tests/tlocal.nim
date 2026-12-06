@@ -62,6 +62,8 @@ suite "thetos/local":
       Sequence[T] = seq[T]
 
     check holdsLocalContainers(local.TrieMap[int, int])
+    check holdsLocalContainers(local.ImmStrSlice)
+    check not holdsLocalContainers(thetos.ImmStrSlice)
     check holdsLocalContainers(local.OrderedMap[int, int])
     check holdsLocalContainers(thetos.OrderedMap[int, local.TrieSet[int]])
     check not holdsLocalContainers(thetos.OrderedMap[int, string])
