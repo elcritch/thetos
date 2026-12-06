@@ -576,7 +576,8 @@ mutable access to shared storage.
 `slice` returns an `ImmStrSlice`: a byte range that shares the string's
 storage, so taking or copying one is a reference count increment. A slice
 keeps its whole string alive. It reads like an `ImmStr` (`len`, `[]`, `$`,
-`items`, `runes`, `find`, `startsWith`, `==`, `cmp`, `hash`), its hash equals
+`items`, `runes`, `find`, `startsWith`, `==`, `cmp`, `hash`; see the API list
+below), its hash equals
 the hash of the same bytes as a string, and `dest.add slice` appends its
 bytes to a `string` without a temporary. `toImmStr(slice)` shares storage
 when the slice covers its whole string and copies otherwise.
@@ -606,7 +607,10 @@ API: `toImmStr`, `len`, `[]` (also `^i` and slices), `isEmpty`,
 `toCString`, `$`, `items`, `pairs`, `runes`, `runeLen`,
 `validateUtf8`, `&`, `find`, `contains`/`in`, `startsWith`, `endsWith`,
 `==`, `cmp`, `<`, `<=`, `hash`, `add` to a `string`, `slice`, `toSlice`.
-`ImmStrSlice` has the same reading API plus `slice` and `toImmStr`.
+`ImmStrSlice`: `slice`, `toSlice`, `len`, `[]` (also `^i`), `isEmpty`, `$`,
+`items`, `pairs`, `runes`, `runeLen`, `validateUtf8`, `find`,
+`contains`/`in`, `startsWith`, `endsWith`, `==`, `cmp`, `<`, `<=`, `hash`,
+`add` to a `string`, `toImmStr`. Slice a slice with `slice`, not `[]`.
 `ImmStrBuilder`: `initImmStrBuilder`, `reserve`, `add`, `len`, `[]`,
 `setLen`, `toImmStr`.
 

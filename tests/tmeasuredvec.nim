@@ -6,6 +6,7 @@ import std/[importutils, random, sequtils, unittest]
 import thetos/measuredvec {.all.}
 import thetos/box
 from thetos/private/runtime import liveAllocations
+import ./fixtures/falliblecopy
 
 privateAccess(MeasuredVec)
 privateAccess(MeasuredNode)
@@ -29,6 +30,9 @@ proc measure(text: string): Size =
 
 proc measure(x: int): int =
   x
+
+proc measure(x: FallibleCopy): int =
+  1
 
 proc measureAll(items: openArray[string]): Size =
   for item in items:
@@ -175,6 +179,25 @@ suite "MeasuredVec":
     joined.add original.drop(2)
     check joined == original and joined.total.bytes == 10
     check sameBox(original.take(10).root, original.root)
+
+  test "bounds that would overflow are rejected":
+    let v = toMeasuredVec[int, int]([1, 2])
+    expect IndexDefect:
+      discard v.erase(1, high(int))
+    expect IndexDefect:
+      discard v.splice(2, high(int), [3])
+
+  test "failed element copies release partial vectors":
+    checkNoLeaks:
+      let source = [fallibleValue(1), fallibleValue(2), fallibleValue(3)]
+      expectCopyFailure(1):
+        discard toMeasuredVec[FallibleCopy, int](source)
+    checkNoLeaks:
+      let v = toMeasuredVec[FallibleCopy, int]([fallibleValue(1)])
+      let source = [fallibleValue(2), fallibleValue(3)]
+      expectCopyFailure(1):
+        discard v.splice(0, 1, source)
+      check v.len == 1 and v[0].value[] == 1
 
   test "every node is freed":
     let before = liveAllocations()

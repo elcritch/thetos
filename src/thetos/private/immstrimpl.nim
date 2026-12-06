@@ -292,8 +292,9 @@ type
     size: int
 
   ImmStrBuilder* = object
-    ## Builds an `ImmStr` in place: `toImmStr` freezes the bytes without
-    ## copying them. A builder has one owner and cannot be copied.
+    ## Builds an `ImmStr` in place. `toImmStr` freezes the bytes where they
+    ## are unless more than a quarter of the capacity is spare. A builder has
+    ## one owner and cannot be copied.
     node: ptr ImmStrNode ## Owned alone; `node.len` counts the bytes written.
     capacity: int
 
@@ -628,16 +629,16 @@ proc setLen*(b: var ImmStrBuilder, len: Natural) =
     b.node.len = len
 
 proc toImmStr*(b: sink ImmStrBuilder): ImmStr =
-  ## Freeze the builder's bytes as an `ImmStr`. Up to a quarter of spare
-  ## capacity is kept, so the bytes stay where they are. More slack is
-  ## trimmed with `realloc`, which may copy them; reserve the final size up
-  ## front to avoid that.
+  ## Freeze the builder's bytes as an `ImmStr`. Up to a quarter of the
+  ## capacity may be spare and is kept, so the bytes stay where they are.
+  ## More slack is trimmed with `realloc`, which may copy them; reserve the
+  ## final size up front to avoid that.
   let size = b.len
   if size == 0:
     return ImmStr()
   var node = b.node
   b.node = nil
-  if b.capacity - size > size div 4:
+  if b.capacity - size > b.capacity div 4:
     node = cast[ptr ImmStrNode](reallocRaw(node, sizeof(ImmStrNode) + size + 1))
   b.capacity = 0
   node.strBytes[size] = '\0'

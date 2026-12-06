@@ -49,6 +49,7 @@ when defined(nimony):
   {.feature: "untyped", feature: "lenientnils".}
 
 import ./box
+from ./private/core import ownedCopy
 from ./private/runtime import raiseIndex
 include ./private/compat2
 
@@ -208,7 +209,7 @@ proc build[T, M](items: openArray[T], first, last: int): MeasuredLink[T, M] =
     return MeasuredLink[T, M]()
   let middle = (first + last) div 2
   branch(
-    newEntry[T, M](items[middle]),
+    newEntry[T, M](ownedCopy(items[middle])),
     build[T, M](items, first, middle),
     build[T, M](items, middle + 1, last),
   )
@@ -381,8 +382,14 @@ proc splice*[T, M](
   ## `items`, sharing the structure of both vectors. O(log n).
   if first < 0 or first > v.len:
     raiseIndex(first, v.len + 1)
-  if count < 0 or first + count > v.len:
-    raiseIndex(first + count, v.len + 1)
+  if count < 0 or count > v.len - first:
+    raiseIndex(
+      if count < 0:
+        count
+      else:
+        v.len + 1,
+      v.len + 1,
+    )
   var before, rest, removed, after = MeasuredLink[T, M]()
   split(v.root, first, before, rest)
   split(rest, count, removed, after)
