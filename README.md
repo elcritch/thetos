@@ -1107,6 +1107,16 @@ A program built with `--threads:off` cannot share values between threads
 at all, so the containers in `thetos` use plain counts there too,
 automatically. Nothing in the API changes, and `Atom` still works.
 
+## Append-only storage
+
+On Nim 2, `thetos/flashmap` provides a `FlashMap` for caller-managed storage,
+including flash accessed through a driver on a microcontroller without an MMU.
+It maps `uint32` keys to fixed-width byte arrays. Updates append immutable
+records and replace a small root ID. An explicit `collect` phase copies the
+records reachable from the roots you keep into a different storage area. The
+[FlashMap guide](docs/flash_map.md) describes the callbacks, the collection
+threshold, and how to publish roots before erasing the old area.
+
 ## Shared memory
 
 On Nim 2, `thetos/shm/collections` shares read-only vectors, maps, and sets
