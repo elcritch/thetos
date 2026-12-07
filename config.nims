@@ -25,7 +25,7 @@ const threadsOffTests =
   @containerTests &
   @[
     "tests/tjsonutils.nim", "tests/ttrierecord.nim", "tests/tcollectionsnapshot.nim",
-    "tests/tmeasuredvec.nim", "tests/timmvec.nim",
+    "tests/tmeasuredvec.nim", "tests/timmvec.nim", "tests/tflashmap.nim",
   ]
 
 task test, "run unit tests":
