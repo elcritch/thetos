@@ -58,11 +58,19 @@ template bitpos(h: uint64, shift: int): uint32 =
 template index(map, bit: uint32): int =
   countSetBits(map and (bit - 1))
 
-proc allocChamp[E](nentries, nchildren: int): ChampPtr[E] =
+proc allocChamp[E](
+    nentries, nchildren: int, zeroed: bool = true
+): ChampPtr[E] {.inline.} =
+  # With zeroed = false the caller must initialize every child and entry.
   when alignof(E) > 16:
     {.error: "entry alignment above 16 is unsupported".}
   let size = int(entryOffset(E, uint(nchildren))) + nentries * sizeof(E)
-  result = cast[ChampPtr[E]](allocRaw(size))
+  if zeroed:
+    result = cast[ChampPtr[E]](allocRaw(size))
+  else:
+    result = cast[ChampPtr[E]](allocRawUninit(size))
+    result.datamap = 0
+    result.nodemap = 0
   initRc(result)
   result.nentries = uint32(nentries)
   result.nchildren = uint32(nchildren)
@@ -84,6 +92,13 @@ proc release[E](n: ChampPtr[E]) {.raises: [], gcsafe.} =
       release(cs[i])
     freeRaw(n)
 
+proc copyChildren[E](fresh, n: ChampPtr[E]) {.inline.} =
+  let sc = n.childArr
+  let dc = fresh.childArr
+  for i in 0 ..< int(n.nchildren):
+    dc[i] = sc[i]
+    retain(sc[i])
+
 proc clone[E](n: ChampPtr[E]): ChampPtr[E] =
   var fresh = allocChamp[E](int(n.nentries), int(n.nchildren))
   defer:
@@ -97,11 +112,7 @@ proc clone[E](n: ChampPtr[E]): ChampPtr[E] =
     # Include the current slot in cleanup if a field copy fails partway.
     inc fresh.nentries
     dst[i] = src[i]
-  let sc = n.childArr
-  let dc = fresh.childArr
-  for i in 0 ..< int(n.nchildren):
-    dc[i] = sc[i]
-    retain(sc[i])
+  copyChildren(fresh, n)
   result = move(fresh)
 
 proc ensureOwned[E](slot: var ChampPtr[E]) =
@@ -178,67 +189,115 @@ proc champFind[E, K](
 proc champFindOwned[E, K](root: var ChampPtr[E], key: K, h: uint64): ptr E =
   findInChamp(root, key, h, 0, true)
 
+proc initEntry[E](dst: ptr E, e: sink E) {.inline, nodestroy.} =
+  # dst is a fresh slot. Move e directly without destroying uninitialized data.
+  dst[] = e
+
 proc mergeTwo[E](
     a: sink E, ha: uint64, b: sink E, hb: uint64, shift: int
 ): ChampPtr[E] =
   if shift >= hashBits:
-    result = allocChamp[E](2, 0)
-    result.entryArr[0] = a
-    result.entryArr[1] = b
+    result = allocChamp[E](2, 0, zeroed = false)
+    initEntry(addr result.entryArr[0], a)
+    initEntry(addr result.entryArr[1], b)
     return
   let fa = fragment(ha, shift)
   let fb = fragment(hb, shift)
   if fa != fb:
-    result = allocChamp[E](2, 0)
+    result = allocChamp[E](2, 0, zeroed = false)
     result.datamap = (1'u32 shl fa) or (1'u32 shl fb)
     if fa < fb:
-      result.entryArr[0] = a
-      result.entryArr[1] = b
+      initEntry(addr result.entryArr[0], a)
+      initEntry(addr result.entryArr[1], b)
     else:
-      result.entryArr[0] = b
-      result.entryArr[1] = a
+      initEntry(addr result.entryArr[0], b)
+      initEntry(addr result.entryArr[1], a)
   else:
     result = allocChamp[E](0, 1)
     result.nodemap = 1'u32 shl fa
     result.childArr[0] = mergeTwo(a, ha, b, hb, shift + champBits)
 
-proc champInsert[E](slot: var ChampPtr[E], shift: int, h: uint64, e: sink E): bool =
+proc resizeUnique[E](
+    n: ChampPtr[E], bit: uint32, idx: int, grow: bool
+): ChampPtr[E] {.inline.} =
+  # Transfer the children, alignment padding and entries before idx as
+  # one block. The suffix skips the new slot or the removed entry.
+  # On growth the caller must immediately initialize the gap at idx.
+  let ne = int(n.nentries)
+  let nc = int(n.nchildren)
+  let size =
+    if grow:
+      ne + 1
+    else:
+      ne - 1
+  result = allocChamp[E](size, nc, zeroed = false)
+  result.datamap = n.datamap xor bit
+  result.nodemap = n.nodemap
+  let prefix = int(entryOffset(E, uint(nc))) - sizeof(ChampNode[E]) + idx * sizeof(E)
+  if prefix > 0:
+    copyMem(result.childArr, n.childArr, prefix)
+  let src =
+    if grow:
+      idx
+    else:
+      idx + 1
+  let dst =
+    if grow:
+      idx + 1
+    else:
+      idx
+  if src < ne:
+    copyMem(addr result.entryArr[dst], addr n.entryArr[src], (ne - src) * sizeof(E))
+  # Only the removed entry still belongs to the old allocation.
+  if not grow:
+    destroyEntry(n.entryArr[idx])
+  freeRaw(n)
+
+proc champInsert[E](
+    root: var ChampPtr[E], startShift: int, h: uint64, e: sink E
+): bool =
   ## Inserts `e`, replacing an entry with an equal key. Returns true when
   ## the key was not present before.
   mixin `==`
-  if slot == nil:
-    slot = allocChamp[E](1, 0)
-    slot.datamap = bitpos(h, shift)
-    slot.entryArr[0] = e
+  if root == nil:
+    root = allocChamp[E](1, 0, zeroed = false)
+    root.datamap = bitpos(h, startShift)
+    initEntry(addr root.entryArr[0], e)
     return true
-  let n = slot
+
+  # Own each parent before taking the address of its child slot.
+  var slot = addr root
+  var shift = startShift
+  var bit: uint32
+  while true:
+    bit =
+      if shift < hashBits:
+        bitpos(h, shift)
+      else:
+        0'u32
+    if (slot[].nodemap and bit) == 0:
+      break
+    ensureOwned(slot[])
+    slot = addr slot[].childArr[index(slot[].nodemap, bit)]
+    shift += champBits
+
+  let n = slot[]
   let ne = int(n.nentries)
   let nc = int(n.nchildren)
 
-  if shift >= hashBits:
+  # Collision lists have no bitmap. Append a missing key after the scan.
+  if bit == 0:
     let es = n.entryArr
     for i in 0 ..< ne:
       if es[i].key == e.key:
-        ensureOwned(slot)
-        slot.entryArr[i] = e
+        ensureOwned(slot[])
+        slot[].entryArr[i] = e
         return false
-    let steal = isUnique(n)
-    var fresh = allocChamp[E](ne + 1, 0)
-    defer:
-      release(fresh)
-    let dst = fresh.entryArr
-    for i in 0 ..< ne:
-      takeEntry(dst[i], es[i], steal)
-    dst[ne] = e
-    replaceSlot(slot, move(fresh), steal)
-    return true
-
-  let bit = bitpos(h, shift)
-  if (n.datamap and bit) != 0:
+  elif (n.datamap and bit) != 0:
     let idx = index(n.datamap, bit)
     if n.entryArr[idx].key == e.key:
-      ensureOwned(slot)
-      slot.entryArr[idx] = e
+      ensureOwned(slot[])
+      slot[].entryArr[idx] = e
       return false
     # Hash fragments collide at this level: push both entries down.
     let steal = isUnique(n)
@@ -254,7 +313,7 @@ proc champInsert[E](slot: var ChampPtr[E], shift: int, h: uint64, e: sink E): bo
     fresh.nodemap = n.nodemap or bit
     let cidx = index(fresh.nodemap, bit)
     let dc = fresh.childArr
-    dc[cidx] = mergeTwo(existing, eh, e, h, shift + champBits)
+    dc[cidx] = mergeTwo(existing, eh, move(e), h, shift + champBits)
     let dst = fresh.entryArr
     var j = 0
     for i in 0 ..< ne:
@@ -266,33 +325,36 @@ proc champInsert[E](slot: var ChampPtr[E], shift: int, h: uint64, e: sink E): bo
       takeChild(dc[i], sc[i], steal)
     for i in cidx ..< nc:
       takeChild(dc[i + 1], sc[i], steal)
-    replaceSlot(slot, move(fresh), steal)
+    replaceSlot(slot[], move(fresh), steal)
     return true
-  elif (n.nodemap and bit) != 0:
-    ensureOwned(slot)
-    let child = addr slot.childArr[index(slot.nodemap, bit)]
-    return champInsert(child[], shift + champBits, h, e)
-  else:
-    let steal = isUnique(n)
-    var fresh = allocChamp[E](ne + 1, nc)
-    defer:
-      release(fresh)
-    fresh.datamap = n.datamap or bit
-    fresh.nodemap = n.nodemap
-    let idx = index(fresh.datamap, bit)
-    let src = n.entryArr
-    let dst = fresh.entryArr
-    for i in 0 ..< idx:
-      takeEntry(dst[i], src[i], steal)
-    dst[idx] = e
-    for i in idx ..< ne:
-      takeEntry(dst[i + 1], src[i], steal)
-    let sc = n.childArr
-    let dc = fresh.childArr
-    for i in 0 ..< nc:
-      takeChild(dc[i], sc[i], steal)
-    replaceSlot(slot, move(fresh), steal)
+
+  let idx =
+    if bit == 0:
+      ne
+    else:
+      index(n.datamap, bit)
+  if isUnique(n):
+    let fresh = resizeUnique(n, bit, idx, grow = true)
+    initEntry(addr fresh.entryArr[idx], e)
+    slot[] = fresh
     return true
+
+  # Shared nodes need copy hooks and zeroed storage for cleanup on failure.
+  var fresh = allocChamp[E](ne + 1, nc)
+  defer:
+    release(fresh)
+  fresh.datamap = n.datamap or bit
+  fresh.nodemap = n.nodemap
+  let src = n.entryArr
+  let dst = fresh.entryArr
+  for i in 0 ..< idx:
+    dst[i] = src[i]
+  dst[idx] = e
+  for i in idx ..< ne:
+    dst[i + 1] = src[i]
+  copyChildren(fresh, n)
+  replaceSlot(slot[], move(fresh), stolen = false)
+  return true
 
 proc champErase[E, K](slot: var ChampPtr[E], shift: int, h: uint64, key: K) =
   ## Removes `key`. Precondition: `key` is present.
@@ -301,54 +363,39 @@ proc champErase[E, K](slot: var ChampPtr[E], shift: int, h: uint64, key: K) =
   let ne = int(n.nentries)
   let nc = int(n.nchildren)
 
-  if shift >= hashBits:
-    let src = n.entryArr
-    var idx = 0
-    while not (src[idx].key == key):
-      inc idx
-    let steal = isUnique(n)
-    var fresh = allocChamp[E](ne - 1, 0)
-    defer:
-      release(fresh)
-    let dst = fresh.entryArr
-    var j = 0
-    for i in 0 ..< ne:
-      if i != idx:
-        takeEntry(dst[j], src[i], steal)
-        inc j
-    if steal:
-      destroyEntry(src[idx])
-    replaceSlot(slot, move(fresh), steal)
-    return
-
-  let bit = bitpos(h, shift)
-  if (n.datamap and bit) != 0:
+  let bit =
+    if shift < hashBits:
+      bitpos(h, shift)
+    else:
+      0'u32
+  if bit == 0 or (n.datamap and bit) != 0:
     if ne == 1 and nc == 0:
       # Only the root can hold a lone entry; the map becomes empty.
       release(slot)
       slot = nil
       return
-    let idx = index(n.datamap, bit)
-    let steal = isUnique(n)
+    let src = n.entryArr
+    var idx = 0
+    if bit == 0:
+      while not (src[idx].key == key):
+        inc idx
+    else:
+      idx = index(n.datamap, bit)
+    if isUnique(n):
+      slot = resizeUnique(n, bit, idx, grow = false)
+      return
     var fresh = allocChamp[E](ne - 1, nc)
     defer:
       release(fresh)
     fresh.datamap = n.datamap xor bit
     fresh.nodemap = n.nodemap
-    let src = n.entryArr
     let dst = fresh.entryArr
-    var j = 0
-    for i in 0 ..< ne:
-      if i != idx:
-        takeEntry(dst[j], src[i], steal)
-        inc j
-    if steal:
-      destroyEntry(src[idx])
-    let sc = n.childArr
-    let dc = fresh.childArr
-    for i in 0 ..< nc:
-      takeChild(dc[i], sc[i], steal)
-    replaceSlot(slot, move(fresh), steal)
+    for i in 0 ..< idx:
+      dst[i] = src[i]
+    for i in idx + 1 ..< ne:
+      dst[i - 1] = src[i]
+    copyChildren(fresh, n)
+    replaceSlot(slot, move(fresh), stolen = false)
     return
 
   ensureOwned(slot)

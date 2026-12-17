@@ -135,6 +135,42 @@ suite "leaks":
       check b[].value[] == 1 and m[1].value[] == 1
       check v[0].value[] == 1 and f[0].value[] == 1
 
+  test "unique map edits move managed values through hash collisions":
+    checkNoLeaks:
+      var m: TrieMap[BadKey, FallibleCopy]
+      copiesBeforeFailure = 0
+      try:
+        # Grow a collision list before inserting a sibling alongside it.
+        for parity in 0 .. 1:
+          for i in countup(parity, 19, 2):
+            m[BadKey(id: i)] = fallibleValue(i)
+        for i in countup(0, 18, 3):
+          m.del(BadKey(id: i))
+      finally:
+        copiesBeforeFailure = -1
+      check m.len == 13
+      for i in 0 ..< 20:
+        if i mod 3 == 0:
+          check BadKey(id: i) notin m
+        else:
+          check m[BadKey(id: i)].value[] == i
+
+  test "failed deletion from a shared collision list preserves both maps":
+    checkNoLeaks:
+      var m: TrieMap[BadKey, FallibleCopy]
+      for i in [0, 2, 4]:
+        m[BadKey(id: i)] = fallibleValue(i)
+      let snapshot = m
+      copiesBeforeFailure = 1
+      try:
+        expect ValueError:
+          m.del(BadKey(id: 2))
+      finally:
+        copiesBeforeFailure = -1
+      check m == snapshot
+      m.del(BadKey(id: 2))
+      check m.len == 2 and snapshot[BadKey(id: 2)].value[] == 2
+
   test "throwing copies release partial map clones":
     checkNoLeaks:
       var m = toTrieMap({1: fallibleValue(1), 2: fallibleValue(2)})
