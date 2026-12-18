@@ -36,13 +36,17 @@ proc `=copy`*[T](dest: var SharedPtr[T], src: SharedPtr[T]) =
   `=destroy`(dest)
   dest.node = src.node
 
+proc initPayload[T](dest: ptr T, val: sink T) {.inline, nodestroy.} =
+  # The payload slot is fresh storage and has no value to destroy.
+  dest[] = val
+
 proc newSharedPtr*[T](val: sink Isolated[T]): SharedPtr[T] =
   ## Takes ownership of an isolated value.
   result.node = cast[ptr SharedNode[T]](allocAlignedRaw(
     sizeof(SharedNode[T]), alignof(SharedNode[T])
   ))
   initRc(result.node)
-  result.node.value = extract(val)
+  initPayload(addr result.node.value, extract(val))
 
 template newSharedPtr*[T](val: T): SharedPtr[T] =
   ## Isolates and shares a value.

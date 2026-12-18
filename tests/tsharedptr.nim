@@ -8,6 +8,23 @@ proc `=destroy`(x: Tracked) =
   if x.destroyed != nil:
     inc x.destroyed[]
 
+type Descriptor = object
+  fd: int = -1
+
+var closedZero, closedOwned: int
+
+proc `=destroy`(x: Descriptor) =
+  case x.fd
+  of 0:
+    inc closedZero
+  of 7:
+    inc closedOwned
+  else:
+    discard
+
+proc `=wasMoved`(x: var Descriptor) =
+  x.fd = -1
+
 when compileOption("threads"):
   proc shareMany(p: SharedPtr[int]) {.thread.} =
     for i in 0 ..< 10000:
@@ -15,6 +32,16 @@ when compileOption("threads"):
       doAssert copy[] == 42
 
 suite "shared pointer":
+  test "construction does not destroy uninitialized payload storage":
+    block:
+      let p = newSharedPtr(Descriptor(fd: 7))
+      check p[].fd == 7
+      check closedOwned == 0
+    check closedZero == 0
+    check closedOwned == 1
+    check newSharedPtr(Descriptor)[].fd == -1
+    check closedZero == 0
+
   test "copies share mutable storage and release the last owner":
     var destroyed = 0
     block:
