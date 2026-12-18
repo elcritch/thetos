@@ -27,6 +27,7 @@ versions can be handed between threads with no locks, under `--mm:arc`,
 | `FlexDeque[T]`  | (no equivalent)            | `FlexVec` with a head buffer too            |
 | `MeasuredVec[T, M]` | (no equivalent)        | join-based AVL tree with running totals     |
 | `Box[T]`        | `immer::box`               | refcounted immutable value                  |
+| `SharedPtr[T]`  | `std::shared_ptr`           | shared ownership of a mutable value         |
 | `TrieRecord[T]` | (no equivalent)            | object fields stored sparsely in a `TrieMap` |
 | `ImmStr`        | (no equivalent)            | immutable string, O(1) copies               |
 | `FlexStr`       | `immer::flex_vector<char>` | persistent string (rope) on an RRB tree     |
@@ -867,6 +868,30 @@ API: `declareTrieRecord`, `initTrieRecord`, the field getters and setters,
 `withValue`, `copyWith`, `toTrieRecord`, `toObject`, `contains`, `del`,
 `len`, `keys`, `merge`, `changes`, `sameEntries`, `entryChanges`, `==`,
 `hash`, `$`.
+
+## SharedPtr
+
+`thetos/sharedptr` provides a copyable, shared owner for a mutable value.
+It can replace `threading/smartptrs` when only `SharedPtr` is needed:
+
+```nim
+import thetos/sharedptr
+
+let a = newSharedPtr(12)
+let b = a
+inc b[]
+assert a[] == 13
+```
+
+`p[]` returns a mutable borrow of the payload, even through a `let` handle.
+`p[] = value` replaces the payload seen by all copies.
+
+The reference count is atomic with threads enabled. It protects the value's
+lifetime only: synchronize access whenever a shared value can be mutated
+concurrently. Payloads crossing threads must be safe to access and destroy on
+those threads. Construction accepts isolated values, including values accepted
+by `isolate`; use `unsafeIsolate` only when its isolation contract holds.
+Reference cycles are not collected. This module currently targets Nim.
 
 ## Atom
 
