@@ -500,7 +500,8 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} 
         else:
           system.items(T)
 
-      for candidate in candidates:
+      # Use an explicit call to preserve iterator resolution on Nim 2.4.
+      for candidate in candidates():
         if (node.kind == JInt and node.getInt == ord(candidate)) or (
           node.kind == JString and
           (node.text == $candidate or node.text == symbolName(candidate))

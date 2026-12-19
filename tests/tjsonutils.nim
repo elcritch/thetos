@@ -446,6 +446,19 @@ type
     id: int
 
 suite "Native standard types":
+  test "contiguous enums decode ordinals, symbols and display strings":
+    type OffsetEnum = enum
+      firstOffset = (4, "first-offset")
+      lastOffset = "last-offset"
+
+    check newJInt(4).jsonTo(OffsetEnum) == firstOffset
+    check newJString("lastOffset").jsonTo(OffsetEnum) == lastOffset
+    check newJString("last-offset").jsonTo(OffsetEnum) == lastOffset
+    expect ValueError:
+      discard newJInt(3).jsonTo(OffsetEnum)
+    expect ValueError:
+      discard newJInt(6).jsonTo(OffsetEnum)
+
   test "sparse enum symbols, ordinals and strings work in containers":
     for mode in [joptEnumOrd, joptEnumSymbol, joptEnumString]:
       let data = @[lastWire].toHashSet
