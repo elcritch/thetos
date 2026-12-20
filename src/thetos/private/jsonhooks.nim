@@ -47,7 +47,7 @@ proc newJObject*(): JsonNode =
 
 proc add*(node: var JsonNode, item: sink JsonNode) {.canRaise.} =
   requireKind(node.kind, JArray)
-  node.elements.add(item)
+  node.elements.addSmall(item)
 
 proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.}
 proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.}

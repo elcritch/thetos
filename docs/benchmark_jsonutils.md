@@ -34,8 +34,19 @@ Nim string. Three invocations on each host gave identical byte counts.
 | Representation | arm64 | amd64 | Bytes relative to input |
 |---|---:|---:|---:|
 | Stdlib JsonNode | 16.85 MiB | 16.85 MiB | 8.62× |
-| JsonValue | 30.65 MiB | 30.65 MiB | 15.68× |
+| JsonValue before (`6123e63`, 32 slots) | 30.65 MiB | 30.65 MiB | 15.68× |
+| JsonValue with four initial slots | 13.15 MiB | 13.15 MiB | 6.73× |
 | PackedJson | 1.97 MiB | 1.97 MiB | 1.01× |
+
+**JsonValue retained 17.50 MiB less (57.1%)** on both machines. Each row
+has one two-element `tags` array. Its first leaf now occupies 192 bytes
+including allocator rounding, down from 1,312 bytes. The difference of
+1,120 bytes across 16,384 arrays accounts for the entire reduction.
+
+Empty arrays allocate no leaf. The fifth element promotes the initial
+leaf to 32 slots. Larger arrays keep the same indexing and pay for one
+extra allocation and a copy of the first four values during growth.
+Documents with few small arrays will see less benefit.
 
 This measures the increase in Nim's `getOccupiedMem()` after collection
 with one parsed document alive. It excludes the original string and
@@ -46,6 +57,13 @@ document and exclude the initial representation.
 ```sh
 nim r -d:release --mm:atomicArc --threads:on benchmarks/bjsonutils.nim memory
 ```
+
+### Timing impact of four initial slots
+
+On the 256-row document, typed encoding took 13.7% less time on arm64
+and 11.0% less on amd64 compared with `6123e63`. Decoding changed by
+less than 1%. These medians use eight alternating runs of 400 operations
+after two warmups per build.
 
 ## Full suite with atomicArc
 
@@ -61,26 +79,26 @@ nim r -d:release --mm:atomicArc --threads:on benchmarks/bjsonutils.nim memory
 
 | Operation | Stdlib | JsonValue | PackedJson |
 |---|---:|---:|---:|
-| Typed encode | 76.58 µs | 53.70 µs | 188.41 µs |
-| Typed decode | 71.66 µs | 32.97 µs | 263.19 µs |
-| Parse JSON | 244.45 µs | 229.85 µs | 56.61 µs |
-| Render JSON | 118.66 µs | 73.49 µs | 0.534 µs |
-| Parse, read one ID and render | 368.71 µs | 304.13 µs | 92.79 µs |
-| Edit current document | 0.053 µs | 0.047 µs | 52.96 µs |
-| Edit and retain a snapshot | 95.10 µs | 0.455 µs | 53.06 µs |
+| Typed encode | 77.10 µs | 45.74 µs | 178.64 µs |
+| Typed decode | 72.17 µs | 32.69 µs | 262.25 µs |
+| Parse JSON | 244.52 µs | 227.35 µs | 56.25 µs |
+| Render JSON | 118.13 µs | 73.21 µs | 0.520 µs |
+| Parse, read one ID and render | 365.96 µs | 299.68 µs | 93.87 µs |
+| Edit current document | 0.048 µs | 0.045 µs | 55.53 µs |
+| Edit and retain a snapshot | 95.65 µs | 0.448 µs | 54.41 µs |
 | Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
 
 ### AMD Ryzen 7 8745HS, FreeBSD amd64
 
 | Operation | Stdlib | JsonValue | PackedJson |
 |---|---:|---:|---:|
-| Typed encode | 59.90 µs | 62.61 µs | 160.70 µs |
-| Typed decode | 57.81 µs | 31.83 µs | 261.93 µs |
-| Parse JSON | 233.81 µs | 229.98 µs | 37.42 µs |
-| Render JSON | 91.01 µs | 61.18 µs | 0.543 µs |
-| Parse, read one ID and render | 325.09 µs | 292.76 µs | 60.53 µs |
-| Edit current document | 0.041 µs | 0.041 µs | 44.19 µs |
-| Edit and retain a snapshot | 110.61 µs | 0.496 µs | 45.42 µs |
+| Typed encode | 60.03 µs | 55.90 µs | 157.07 µs |
+| Typed decode | 57.83 µs | 31.61 µs | 254.97 µs |
+| Parse JSON | 235.12 µs | 221.96 µs | 38.66 µs |
+| Render JSON | 91.11 µs | 61.35 µs | 0.544 µs |
+| Parse, read one ID and render | 327.35 µs | 285.24 µs | 67.89 µs |
+| Edit current document | 0.042 µs | 0.040 µs | 46.11 µs |
+| Edit and retain a snapshot | 110.60 µs | 0.495 µs | 46.70 µs |
 | Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
 
 ## ORC and ARC on arm64

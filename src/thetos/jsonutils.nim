@@ -39,10 +39,10 @@ import
 from ./local import `[]`, `[]=`, `$`, add, incl, isEmpty, items, len, pairs, push
 from ./private/core import raiseIndex, raiseKeyError, resetOnError
 when defined(nimony):
-  from ./private/nimonyflexvec import writableValue
+  from ./private/nimonyflexvec import writableValue, addSmall
   from ./private/nimonytriemap import findWritableValue
 else:
-  from ./flexvec {.all.} as vectors import writableValue
+  from ./flexvec {.all.} as vectors import writableValue, addSmall
   from ./triemap {.all.} as maps import findWritableValue
 include ./private/compat2
 
@@ -143,7 +143,9 @@ proc getStr*(value: JsonValue): string {.canRaise.} =
 
 proc initJsonArray*(values: openArray[JsonValue] = []): JsonValue =
   ## Creates a JSON array containing the given values in order.
-  JsonValue(tag: JArray, elements: toFlexVec(values))
+  result = JsonValue(tag: JArray)
+  for item in values:
+    result.elements.addSmall(item)
 
 proc initJsonObject*(fields: openArray[(string, JsonValue)] = []): JsonValue =
   ## Creates a JSON object. If a key occurs twice, its last value wins.
@@ -295,7 +297,7 @@ proc pushBack*(value: sink JsonValue, item: sink JsonValue): JsonValue {.canRais
   ## Returns an array with `item` appended.
   requireKind(value.tag, JArray)
   result = value
-  result.elements.add(item)
+  result.elements.addSmall(item)
 
 proc erase*[K: string | ImmStr](value: sink JsonValue, key: K): JsonValue {.canRaise.} =
   ## Returns an object without `key`.
@@ -400,7 +402,7 @@ proc fromNode(node: json.JsonNode, depth: int): JsonValue {.canRaise.} =
     of JArray:
       result = JsonValue(tag: JArray)
       for item in node:
-        result.elements.add(fromNode(item, depth + 1))
+        result.elements.addSmall(fromNode(item, depth + 1))
     of JObject:
       result = JsonValue(tag: JObject)
       for key, item in node:
@@ -535,7 +537,7 @@ proc readValue(parser: var JsonParser, depth: int): JsonValue {.canRaise.} =
       result = JsonValue(tag: JArray)
       discard parser.getTok()
       while parser.tok != tkBracketRi:
-        result.elements.add(parser.readValue(depth + 1))
+        result.elements.addSmall(parser.readValue(depth + 1))
         if parser.tok != tkComma:
           break
         discard parser.getTok()

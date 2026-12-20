@@ -106,13 +106,13 @@ are the best of seven rounds of 500 operations.
 
 | Operation | PackedJson | JsonValue | Nim stdlib |
 |---|---:|---:|---:|
-| Typed encode | 188.41 µs | 53.70 µs | 76.58 µs |
-| Typed decode | 263.19 µs | 32.97 µs | 71.66 µs |
-| Parse JSON | 56.61 µs | 229.85 µs | 244.45 µs |
-| Render JSON | 0.534 µs | 73.49 µs | 118.66 µs |
-| Parse, read one ID and render | 92.79 µs | 304.13 µs | 368.71 µs |
-| Edit current document | 52.96 µs | 0.047 µs | 0.053 µs |
-| Edit and retain a snapshot | 53.06 µs | 0.455 µs | 95.10 µs |
+| Typed encode | 178.64 µs | 45.74 µs | 77.10 µs |
+| Typed decode | 262.25 µs | 32.69 µs | 72.17 µs |
+| Parse JSON | 56.25 µs | 227.35 µs | 244.52 µs |
+| Render JSON | 0.520 µs | 73.21 µs | 118.13 µs |
+| Parse, read one ID and render | 93.87 µs | 299.68 µs | 365.96 µs |
+| Edit current document | 55.53 µs | 0.045 µs | 0.048 µs |
+| Edit and retain a snapshot | 54.41 µs | 0.448 µs | 95.65 µs |
 | Memory for 500 retained edits | 0.53 MiB | 0.99 MiB | 130.12 MiB |
 
 The standard library column uses `std/json` for the tree and `std/jsonutils`

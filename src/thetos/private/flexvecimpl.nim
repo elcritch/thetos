@@ -3,6 +3,7 @@
 # `private/core`, and declares `RcCount`, the type of each node's `rc`.
 
 const
+  smallLeafWidth = 4
   flexBits = 5
   flexWidth = 1 shl flexBits
   extraSteps = 2 ## extra nodes a concatenation may leave per level (RRB e_max)
@@ -74,6 +75,7 @@ type
     rc*: RcCount # exported for the generic refcount helpers in core
     count: int
     leaf: bool
+    compact: bool # four slots in the initial tail of a JSON array
     relaxed: bool ## inner node indexed through its size table
     when hasKeyHeaders(T):
       hasKeys: bool ## this subtree contains at least one run header
@@ -161,14 +163,20 @@ template refreshLastHash[T](n: FlexPtr[T]) =
         n.hasKeys = true
         break
 
-proc allocFlexLeaf[T](): FlexPtr[T] =
+proc allocFlexLeaf[T](compact = false): FlexPtr[T] =
   when alignof(T) > 16:
     {.error: "element alignment above 16 is unsupported".}
+  let capacity =
+    if compact:
+      smallLeafWidth
+    else:
+      leafWidth(T)
   result = cast[FlexPtr[T]](allocRaw(
-    alignUp(sizeof(FlexNode[T]), alignof(T)) + leafWidth(T) * sizeof(T)
+    alignUp(sizeof(FlexNode[T]), alignof(T)) + capacity * sizeof(T)
   ))
   initRc(result)
   result.leaf = true
+  result.compact = compact
 
 proc allocFlexInner[T](): FlexPtr[T] =
   # Slots at or past `count`, and sizes of a regular node, are never read,
@@ -276,11 +284,11 @@ proc relax[T](n: FlexPtr[T], s: int) =
   discard finishInner(n, s)
   n.relaxed = true
 
-proc clone[T](n: FlexPtr[T], count: int): FlexPtr[T] {.noinline.} =
+proc clone[T](n: FlexPtr[T], count: int, compact = false): FlexPtr[T] {.noinline.} =
   ## Copies the first `count` slots of `n`. Kept out of line: inlined into
   ## `ensureOwned` it slowed in-place `[]=` by about a third on amd64.
   if n.leaf:
-    var leaf = allocFlexLeaf[T]()
+    var leaf = allocFlexLeaf[T](compact)
     defer:
       release(leaf)
     let src = n.elemArr
@@ -304,7 +312,7 @@ proc clone[T](n: FlexPtr[T], count: int): FlexPtr[T] {.noinline.} =
 
 proc ensureOwned[T](slot: var FlexPtr[T]) =
   if not isUnique(slot):
-    let c = clone(slot, slot.count)
+    let c = clone(slot, slot.count, slot.compact)
     release(slot)
     slot = c
 
@@ -586,7 +594,16 @@ proc add*[T; H](v: var FlexImpl[T, H], x: sink T) {.flexLayoutDefaults.} =
   if v.tail == nil:
     v.tail = allocFlexLeaf[T]()
   elif v.tail.count < leafWidth(T):
-    ensureOwned(v.tail)
+    when not supportsCopyMem(T):
+      if v.tail.compact and v.tail.count == smallLeafWidth:
+        # Promote before writing slot five, even when the tail is unique.
+        let full = clone(v.tail, smallLeafWidth)
+        release(v.tail)
+        v.tail = full
+      else:
+        ensureOwned(v.tail)
+    else:
+      ensureOwned(v.tail)
   else:
     pushLeaf(v.root, v.shift, v.tail)
     v.tail = nil
@@ -594,6 +611,18 @@ proc add*[T; H](v: var FlexImpl[T, H], x: sink T) {.flexLayoutDefaults.} =
   v.tail.elemArr[v.tail.count] = move(value)
   inc v.tail.count
   inc v.size
+
+proc addSmall*[T](v: var FlexVec[T], x: sink T) {.hideFlexHelper.} =
+  # Only JSON arrays opt in. Plain data uses a separate bulk append path.
+  when supportsCopyMem(T):
+    {.error: "Small tails require managed elements".}
+  if v.tail == nil:
+    v.tail = allocFlexLeaf[T](true)
+    v.tail.elemArr[0] = x
+    v.tail.count = 1
+    v.size = 1
+  else:
+    v.add(x)
 
 proc add*[T; H](v: var FlexImpl[T, H], xs: openArray[T]) {.flexLayoutDefaults.} =
   ## Appends every element of `xs` to this vector value only.
@@ -683,7 +712,7 @@ proc truncate[T, H](v: var FlexImpl[T, H], n: int) =
         reset(v.tail.elemArr[k])
       v.tail.count = keep
     else:
-      let c = clone(v.tail, keep)
+      let c = clone(v.tail, keep, v.tail.compact)
       release(v.tail)
       v.tail = c
   else:
@@ -724,7 +753,7 @@ proc treeDrop[T](node: FlexPtr[T], s, n: int): FlexPtr[T] =
   ## A new node holding all but the first `n` elements below `node`, where
   ## `0 < n < size`.
   if s == 0:
-    var leaf = allocFlexLeaf[T]()
+    var leaf = allocFlexLeaf[T](node.compact)
     defer:
       release(leaf)
     for k in n ..< node.count:

@@ -525,3 +525,37 @@ suite "Fixed JSON fields":
     expect ValueError:
       discard toJson((label: "allocated", id: 1, fail: FailingField(0), score: 2.5))
     check liveAllocations() == before
+
+suite "Small JSON arrays":
+  test "a shared four-element array grows without changing snapshots":
+    let baseline = liveAllocations()
+    block:
+      let original = parseJsonValue("""[{"id":1},"two",[3],null]""")
+      var changed = original
+      changed.setPath((0, "id"), newJInt(10))
+      let saved = changed
+      changed.add(changed[0])
+      check original[0]["id"].getInt == 1
+      check saved.len == 4 and saved[0]["id"].getInt == 10
+      check changed.len == 5 and changed[4]["id"].getInt == 10
+      changed.setPath((4, "id"), newJInt(20))
+      check changed[0]["id"].getInt == 10
+      check changed[4]["id"].getInt == 20
+    check liveAllocations() == baseline
+
+  test "construction, erasure and growth across leaf boundaries":
+    let four = initJsonArray([newJInt(0), newJInt(1), newJInt(2), newJInt(3)])
+    check four == toJsonValue(json.parseJson("[0,1,2,3]"))
+    check four == persistent.toJson(@[0, 1, 2, 3])
+    for removed in 0 ..< four.len:
+      var array = four.erase(removed)
+      for i in 3 .. 65:
+        array = array.pushBack(newJInt(i))
+      for i in 0 ..< array.len:
+        let expected =
+          if i < 3 and i >= removed:
+            i + 1
+          else:
+            i
+        check array[i].getInt == expected
+      check four.len == 4 and four[removed].getInt == removed
