@@ -261,9 +261,11 @@ proc find*(s: ImmStr, sub: openArray[char], start: Natural = 0): int =
     return -1
   var i = uint(start)
   while i <= uint(s.len) - uint(sub.len):
-    if s.node.strBytes[i] == sub[0] and
-        cmpMem(addr s.node.strBytes[i], unsafeAddr sub[0], sub.len) == 0:
-      return int(i)
+    # Nimony needs a signed pointer index. The loop bound fits in int.
+    let pos = cast[int](i)
+    if s.node.strBytes[pos] == sub[0] and
+        cmpMem(addr s.node.strBytes[pos], unsafeAddr sub[0], sub.len) == 0:
+      return pos
     inc i
   -1
 
@@ -539,9 +541,11 @@ proc find*(s: ImmStrSlice, sub: openArray[char], start: Natural = 0): int =
     return -1
   var i = uint(start)
   while i <= uint(s.size) - uint(sub.len):
-    if s.sliceBytes[i] == sub[0] and
-        cmpMem(addr s.sliceBytes[i], unsafeAddr sub[0], sub.len) == 0:
-      return int(i)
+    # Nimony needs a signed pointer index. The loop bound fits in int.
+    let pos = cast[int](i)
+    if s.sliceBytes[pos] == sub[0] and
+        cmpMem(addr s.sliceBytes[pos], unsafeAddr sub[0], sub.len) == 0:
+      return pos
     inc i
   -1
 
