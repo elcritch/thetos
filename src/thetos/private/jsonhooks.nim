@@ -504,7 +504,9 @@ proc jsonTo*[T](
       result = default(T)
   fromJson(result, node, opt)
 
-proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
+proc readFieldsImpl[T](
+    dest: var T, node: JsonValue, opt: Joptions, original: static bool
+) {.canRaise.} =
   var matched = 0
   when defined(nimony):
     let fieldCount = node.len
@@ -518,7 +520,7 @@ proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
       let present = member.isSome
     else:
       let member =
-        if opt.fieldCase == jfcOriginal and not opt.lenient:
+        when original:
           maps.findField(members, name, maps.fieldHash(name))
         else:
           maps.findValue(members, lookupName(name, opt))
@@ -534,6 +536,17 @@ proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
       invalidJson("Missing JSON field " & lookupName(name, opt))
   if not opt.allowExtraKeys and matched != fieldCount:
     invalidJson("Unexpected JSON field")
+
+template readFields(dest, node, opt: untyped) =
+  # Select the lookup strategy once per object. Keep runtime name conversion
+  # out of the fieldPairs expansion for the original, exact field names.
+  when defined(nimony):
+    readFieldsImpl(dest, node, opt, false)
+  else:
+    if opt.fieldCase == jfcOriginal and not opt.lenient:
+      readFieldsImpl(dest, node, opt, true)
+    else:
+      readFieldsImpl(dest, node, opt, false)
 
 proc readObject[T](value: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
   when not hasDiscriminants(T):

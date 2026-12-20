@@ -178,7 +178,9 @@ when not defined(nimony):
     ):
       inc m.size
 
-  proc findField[V](m: TrieMap[ImmStr, V], name: string, h: uint64): ptr V {.used.} =
+  proc findField[V](
+      m: TrieMap[ImmStr, V], name: string, h: uint64
+  ): ptr V {.used, inline.} =
     let e = champFind(m.root, name, h)
     if e != nil:
       result = addr e.value

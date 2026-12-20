@@ -4,6 +4,32 @@ The benchmark converts a Nim `Document` with 256 rows to and from JSON.
 The 31,129-byte input includes integers, floats, booleans, arrays, escaped
 quotes and multibyte UTF-8. Each typed operation converts the entire document.
 
+## Default decoding after specializing field lookup
+
+The decoder now selects exact or transformed field names once per object.
+Exact lookup uses cached field hashes and an inline map helper. This
+keeps dynamic key conversion out of the default field loop.
+
+| Host | Operation | Before options (`0882179`) | With options (`c5f4c5a`) | Specialized lookup | Change vs. `c5f4c5a` |
+|---|---|---:|---:|---:|---:|
+| arm64 | Decode | 32.76 µs | 35.92 µs | 33.47 µs | −6.8% |
+| amd64 | Decode | 31.41 µs | 33.34 µs | 31.25 µs | −6.3% |
+| arm64 | Encode | 47.13 µs | 48.22 µs | 48.49 µs | +0.6% |
+| amd64 | Encode | 55.22 µs | 55.63 µs | 55.29 µs | −0.6% |
+
+All three builds ran together with alternating order, three warmups and
+ten measured runs of 1,000 operations per build. Values are medians using
+the atomicArc settings below. Default decode time was within 2.2% of the
+pre-options build on both machines. Encoding changes were within run-to-run
+variation. These measurements cover the default settings only.
+
+On FreeBSD amd64, Cachegrind counted 65.96 million instructions for
+`decode 80` with options, 65.20 million after moving the naming decision
+outside the field loop, and 61.33 million after also inlining the lookup.
+Counts include startup. A separate implementation for fields in the root
+node saved another 1.2% of instructions but duplicated map traversal logic,
+so the decoder keeps the shared implementation.
+
 ## Default conversions after adding typed options
 
 The [typed options](../jsonutils.md#typed-json-options) landed in `c5f4c5a`.
