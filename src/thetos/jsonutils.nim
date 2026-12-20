@@ -135,7 +135,8 @@ proc getImmStr*(value: JsonValue): ImmStr {.canRaise.} =
 
 proc getStr*(value: JsonValue): string {.canRaise.} =
   ## Copies the text into a Nim string. Use `getImmStr` to share its storage.
-  $value.getImmStr
+  requireKind(value.tag, JString)
+  $value.text
 
 proc initJsonArray*(values: openArray[JsonValue] = []): JsonValue =
   ## Creates a JSON array containing the given values in order.

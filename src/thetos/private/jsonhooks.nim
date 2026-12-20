@@ -375,18 +375,29 @@ proc jsonTo*[T](
 
 proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
   var matched = 0
+  when defined(nimony):
+    let fieldCount = node.len
+  else:
+    # Hold the snapshot across hooks, which may reassign the source.
+    let members = `=dup`(node.members)
+    let fieldCount = members.len
   for name, field in fieldPairs(dest):
     when defined(nimony):
       let member = node.get(name)
+      let present = member.isSome
     else:
-      let member = node.members.get(fieldKey(name))
-    if member.isSome:
+      let member = maps.findValue(members, fieldKey(name))
+      let present = member != nil
+    if present:
       inc matched
       when not isDiscriminant(T, name):
-        fromJson(field, member.get, opt)
+        when defined(nimony):
+          fromJson(field, member.get, opt)
+        else:
+          fromJson(field, member[], opt)
     elif not opt.allowMissingKeys:
       invalidJson("Missing JSON field " & name)
-  if not opt.allowExtraKeys and matched != node.len:
+  if not opt.allowExtraKeys and matched != fieldCount:
     invalidJson("Unexpected JSON field")
 
 proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
@@ -456,9 +467,22 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
     for item in value:
       result.add(toJson(item, opt))
   elif isJsonObject(T) or (isJsonTuple(T) and isNamedTuple(T)):
-    result = newJObject()
-    for name, field in fieldPairs(value):
-      result[fieldKey(name)] = toJson(field, opt)
+    when defined(nimony) or hasDiscriminants(T):
+      result = newJObject()
+      for name, field in fieldPairs(value):
+        result[fieldKey(name)] = toJson(field, opt)
+    else:
+      # Fixed field names determine the root bitmaps once per type. The
+      # fieldPairs expansion uses only names here, never the input values.
+      proc makeLayout(): maps.RootLayout {.nimcall.} =
+        for name, field in fieldPairs(value):
+          maps.includeKey(result, name)
+
+      let layout {.global.} = makeLayout()
+      result = newJObject()
+      maps.initFields(result.members, layout)
+      for name, field in fieldPairs(value):
+        maps.addField(result.members, fieldKey(name), toJson(field, opt))
   elif isJsonTuple(T):
     result = newJArray()
     for field in fields(value):

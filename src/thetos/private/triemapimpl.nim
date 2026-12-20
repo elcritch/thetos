@@ -135,6 +135,37 @@ proc get*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice): Option[V] =
   m.valueOption(key)
 
 when not defined(nimony):
+  # Private builder for fixed JSON object fields. Populate each declared
+  # key once, before exposing the map. Zeroed slots make partial trees
+  # safe to release if a field's encoding hook raises.
+  type RootLayout = tuple[data, children: uint32]
+
+  proc includeKey(layout: var RootLayout, key: string) {.used.} =
+    # ImmStr and string share the same hash.
+    let bit = bitpos(keyHash(key), 0)
+    layout.children = layout.children or (layout.data and bit)
+    layout.data = (layout.data or bit) and not layout.children
+
+  proc initFields[V](m: var TrieMap[ImmStr, V], layout: RootLayout) {.used.} =
+    if layout.data == 0 and layout.children == 0:
+      return
+    m.root = allocChamp[MapEntry[ImmStr, V]](
+      countSetBits(layout.data), countSetBits(layout.children)
+    )
+    m.root.datamap = layout.data
+    m.root.nodemap = layout.children
+    m.size = countSetBits(layout.data)
+
+  proc addField[V](m: var TrieMap[ImmStr, V], key: ImmStr, value: sink V) {.used.} =
+    let h = keyHash(key)
+    let bit = bitpos(h, 0)
+    let n = m.root
+    let entry = MapEntry[ImmStr, V](key: key, value: value)
+    if (n.datamap and bit) != 0:
+      initEntry(addr n.entryArr[index(n.datamap, bit)], entry)
+    elif champInsert(n.childArr[index(n.nodemap, bit)], champBits, h, entry):
+      inc m.size
+
   proc findValue[K, V](m: TrieMap[K, V], key: K): ptr V {.inline.} =
     # Valid while `m`'s nodes are alive and unchanged.
     let e = m.findEntry(key)

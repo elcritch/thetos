@@ -484,3 +484,44 @@ suite "Native standard types":
     check node.jsonTo(seq[Row], Joptions(allowExtraKeys: true))[0].nr == 1
     expect ValueError:
       discard newJObject().jsonTo(Row)
+
+type
+  FailingField = distinct int
+  ReplacingField = distinct int
+
+proc toJsonHook(value: FailingField): JsonValue =
+  raise newException(ValueError, "field encoding failed")
+
+var hookSource: JsonValue
+
+proc fromJsonHook(value: var ReplacingField, node: JsonValue) =
+  hookSource = newJNull()
+  value = ReplacingField(node.getInt)
+
+suite "Fixed JSON fields":
+  test "a hook can release the source during decoding":
+    type Record = object
+      first: ReplacingField
+      second: string
+
+    hookSource = parseJsonValue("""{"first":7,"second":"saved"}""")
+    let decoded = hookSource.jsonTo(Record)
+    check hookSource.kind == JNull
+    check int(decoded.first) == 7
+    check decoded.second == "saved"
+
+  test "shared hash slots survive a round trip and a persistent update":
+    let row = (id: 7, label: "row", active: true, score: 2.5, tags: @["a", "b"])
+    let encoded = toJson(row)
+    check encoded.len == 5
+    check encoded.jsonTo(typeof(row)) == row
+    let changed = encoded.put("score", toJson(9.0))
+    check changed["label"].getStr == "row"
+    check changed["score"].getFloat == 9.0
+    check encoded["score"].getFloat == 2.5
+
+  test "a raising field hook releases a partially built object":
+    let before = liveAllocations()
+    expect ValueError:
+      discard toJson((label: "allocated", id: 1, fail: FailingField(0), score: 2.5))
+    check liveAllocations() == before
