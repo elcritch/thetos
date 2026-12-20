@@ -91,7 +91,7 @@ There is no list of downstream offsets to rewrite.
 
 ## Performance
 
-See [JSON benchmarks](benchmark_jsonutils.md) for AMD64 results and
+See [JSON benchmarks](benchmarks/benchmark_jsonutils.md) for AMD64 results and
 memory retained by a single 16,384-row document.
 
 The tree indexes byte offsets. It has no index of JSON keys or array

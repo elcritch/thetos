@@ -4,6 +4,40 @@ The benchmark converts a Nim `Document` with 256 rows to and from JSON.
 The 31,129-byte input includes integers, floats, booleans, arrays, escaped
 quotes and multibyte UTF-8. Each typed operation converts the entire document.
 
+## Default conversions after adding typed options
+
+The [typed options](../jsonutils.md#typed-json-options) landed in `c5f4c5a`.
+The comparison uses its parent `0882179` and the same 256-row document.
+Both builds use default options. The table measures the cost of adding
+the options, without enabling name conversion or lenient matching.
+
+| Host | Operation | Before (µs) | After (µs) | Time change |
+|---|---|---:|---:|---:|
+| arm64 | JsonValue encode | 47.09 | 48.29 | +2.6% |
+| arm64 | JsonValue decode | 32.80 | 36.12 | +10.1% |
+| arm64 | PackedJson encode | 184.28 | 186.22 | +1.1% |
+| arm64 | PackedJson decode | 265.53 | 267.39 | +0.7% |
+| arm64 | Stdlib encode | 80.01 | 79.82 | −0.2% |
+| arm64 | Stdlib decode | 73.47 | 74.01 | +0.7% |
+| amd64 | JsonValue encode | 55.24 | 55.89 | +1.2% |
+| amd64 | JsonValue decode | 31.53 | 33.23 | +5.4% |
+| amd64 | PackedJson encode | 156.77 | 155.37 | −0.9% |
+| amd64 | PackedJson decode | 258.15 | 260.22 | +0.8% |
+| amd64 | Stdlib encode | 58.81 | 58.43 | −0.6% |
+| amd64 | Stdlib decode | 58.44 | 58.19 | −0.4% |
+
+Default JsonValue decoding slowed on both machines. Changes under 3%
+are small enough to treat cautiously. Retained memory in the large
+document test was identical across revisions for all three representations.
+
+Each timing is the median of ten runs after three warmups per build,
+alternating order. Each invocation ran one operation 1,000 times
+(300 for PackedJson). Both builds used Nim 2.4.4, Clang, atomicArc,
+`-d:release --threads:on` and the default allocator. Nim generated the
+FreeBSD amd64 C sources on macOS. FreeBSD compiled them locally and ran
+the timings pinned to CPU 2. The historical results below predate these
+options and use the sampling methods described in their sections.
+
 ## Typed JsonValue improvements
 
 The baseline is `331bac9`. The first pass (`29a80c0`) preallocates object
@@ -69,9 +103,9 @@ after two warmups per build.
 
 - The standard library uses `std/json` for the mutable tree and
   `std/jsonutils` for typed conversions.
-- [JsonValue](../src/thetos/jsonutils.nim) stores objects in TrieMap,
+- [JsonValue](../../src/thetos/jsonutils.nim) stores objects in TrieMap,
   arrays in FlexVec and strings in ImmStr.
-- [PackedJson](packed_json.md) retains the source text and scans it on
+- [PackedJson](../packed_json.md) retains the source text and scans it on
   lookup. Typed conversion passes through JsonValue, including rendering
   and validation for encode and parsing for decode.
 
@@ -137,7 +171,7 @@ versions alive, excluding the initial document.
 ## Reproducing
 
 Run the benchmark from the repository root. Selecting an operation runs
-just that workload once. [Benchmark program](../benchmarks/bjsonutils.nim)
+just that workload once. [Benchmark program](../../benchmarks/bjsonutils.nim)
 
 ```sh
 nim r -d:release benchmarks/bjsonutils.nim
