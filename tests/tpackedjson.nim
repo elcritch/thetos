@@ -1,5 +1,6 @@
 import std/[options, strutils, unittest]
-import thetos/[immstr, jsonutils, packedjson]
+import thetos/[immstr, jsonutils]
+import thetos/unstable/packedjson
 
 suite "packed JSON":
   test "preserves the document and reads nested scalar values":

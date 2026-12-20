@@ -4,9 +4,9 @@
 import std/[options, parseutils, unicode]
 from std/json import JsonNodeKind
 from std/parsejson import JsonParsingError
-import ./[immstr, measuredvec]
-from ./immstr {.all.} as slicesImpl import borrowBytes
-import ./jsonutils as tree
+import ../[immstr, measuredvec]
+from ../immstr {.all.} as slicesImpl import borrowBytes
+import ../jsonutils as tree
 
 export JsonNodeKind, JsonParsingError
 

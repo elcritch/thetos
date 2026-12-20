@@ -718,12 +718,13 @@ The JSON benchmarks cover text I/O, typed conversions, and edit history.
 
 ## Packed JSON
 
-Import `thetos/packedjson` to validate a document, read a few fields and
+Import `thetos/unstable/packedjson` to validate a document, read a few fields and
 forward the original bytes with selected values replaced. This experimental
 API preserves whitespace, duplicate keys, escapes and number spelling.
 
 ```nim
-import thetos/[packedjson, jsonutils]
+import thetos/jsonutils
+import thetos/unstable/packedjson
 
 let before = parsePackedJson("""{ "id": 7, "tags": ["a","b"] }""")
 let saved = before["tags"][1]

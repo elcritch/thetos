@@ -6,7 +6,7 @@
 import std/[json, monotimes, os, strutils, times]
 import std/jsonutils as stdJsonUtils
 import thetos/jsonutils as persistent
-import thetos/packedjson
+import thetos/unstable/packedjson
 
 type
   Row = object
