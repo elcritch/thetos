@@ -6,21 +6,46 @@ quotes and multibyte UTF-8. Each typed operation converts the entire document.
 
 ## Typed JsonValue improvements
 
-These measurements compare `331bac9` with `29a80c0` using atomicArc.
-Encoding fixed objects and named tuples now preallocates the root of
-each field map using the type's field names. Decoding holds the map
-once and borrows each field across nested conversions.
+The baseline is `331bac9`. The first pass (`29a80c0`) preallocates object
+roots for fixed field names and borrows fields from a retained snapshot.
+Profiling on ARM64 showed time spent in field insertion, key comparison
+and kind checks. The second pass (`af339cd`) caches each field's mixed
+hash, compares the field name directly and moves error construction out
+of the common path.
 
-| Operation | Host | Before | After | Time saved |
-|---|---|---:|---:|---:|
-| Encode | arm64 | 88.01 µs | 61.42 µs | 30.2% |
-| Decode | arm64 | 61.50 µs | 40.78 µs | 33.7% |
-| Encode | amd64 | 92.74 µs | 63.73 µs | 31.3% |
-| Decode | amd64 | 69.43 µs | 37.43 µs | 46.1% |
+| Operation | Host | Baseline | First pass | Second pass | Total time saved |
+|---|---|---:|---:|---:|---:|
+| Encode | arm64 | 87.47 µs | 60.31 µs | 55.90 µs | 36.1% |
+| Decode | arm64 | 61.32 µs | 41.34 µs | 33.51 µs | 45.4% |
+| Encode | amd64 | 92.91 µs | 63.63 µs | 63.07 µs | 32.1% |
+| Decode | amd64 | 69.47 µs | 37.42 µs | 31.88 µs | 54.1% |
 
-Each cell is a median of ten invocations after three warmups. Builds
-alternated order and ran `encode 1000` or `decode 1000` separately.
-The full suite below uses a different sampling method.
+Each cell is a median of ten invocations after three warmups. The three
+atomicArc builds alternated order and ran `encode 1000` or `decode 1000`
+separately. The second pass's AMD64 encoding difference was within the
+observed variation. The full suite uses a different sampling method.
+
+## One large document without edits
+
+The same row generator produced 16,384 rows of JSON (2,050,271 bytes,
+1.96 MiB). Each representation was parsed separately from the same
+Nim string. Three invocations on each host gave identical byte counts.
+
+| Representation | arm64 | amd64 | Bytes relative to input |
+|---|---:|---:|---:|
+| Stdlib JsonNode | 16.85 MiB | 16.85 MiB | 8.62× |
+| JsonValue | 30.65 MiB | 30.65 MiB | 15.68× |
+| PackedJson | 1.97 MiB | 1.97 MiB | 1.01× |
+
+This measures the increase in Nim's `getOccupiedMem()` after collection
+with one parsed document alive. It excludes the original string and
+includes PackedJson's immutable copy. Peak parsing memory and process
+RSS are outside this measurement. The history rows below use a smaller
+document and exclude the initial representation.
+
+```sh
+nim r -d:release --mm:atomicArc --threads:on benchmarks/bjsonutils.nim memory
+```
 
 ## Full suite with atomicArc
 
@@ -36,29 +61,31 @@ The full suite below uses a different sampling method.
 
 | Operation | Stdlib | JsonValue | PackedJson |
 |---|---:|---:|---:|
-| Typed encode | 76.95 µs | 57.95 µs | 190.31 µs |
-| Typed decode | 71.78 µs | 40.36 µs | 273.74 µs |
-| Parse JSON | 247.15 µs | 228.74 µs | 56.61 µs |
-| Render JSON | 118.09 µs | 73.11 µs | 0.526 µs |
-| Parse, read one ID and render | 369.60 µs | 305.53 µs | 92.95 µs |
-| Edit current document | 0.056 µs | 0.048 µs | 53.66 µs |
-| Edit and retain a snapshot | 96.73 µs | 0.460 µs | 53.23 µs |
+| Typed encode | 76.58 µs | 53.70 µs | 188.41 µs |
+| Typed decode | 71.66 µs | 32.97 µs | 263.19 µs |
+| Parse JSON | 244.45 µs | 229.85 µs | 56.61 µs |
+| Render JSON | 118.66 µs | 73.49 µs | 0.534 µs |
+| Parse, read one ID and render | 368.71 µs | 304.13 µs | 92.79 µs |
+| Edit current document | 0.053 µs | 0.047 µs | 52.96 µs |
+| Edit and retain a snapshot | 95.10 µs | 0.455 µs | 53.06 µs |
 | Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
 
 ### AMD Ryzen 7 8745HS, FreeBSD amd64
 
 | Operation | Stdlib | JsonValue | PackedJson |
 |---|---:|---:|---:|
-| Typed encode | 58.62 µs | 63.69 µs | 164.36 µs |
-| Typed decode | 59.09 µs | 37.43 µs | 271.63 µs |
-| Parse JSON | 234.58 µs | 232.70 µs | 37.83 µs |
-| Render JSON | 90.92 µs | 62.61 µs | 0.545 µs |
-| Parse, read one ID and render | 326.97 µs | 295.36 µs | 58.07 µs |
-| Edit current document | 0.042 µs | 0.044 µs | 41.19 µs |
-| Edit and retain a snapshot | 110.64 µs | 0.499 µs | 42.98 µs |
+| Typed encode | 59.90 µs | 62.61 µs | 160.70 µs |
+| Typed decode | 57.81 µs | 31.83 µs | 261.93 µs |
+| Parse JSON | 233.81 µs | 229.98 µs | 37.42 µs |
+| Render JSON | 91.01 µs | 61.18 µs | 0.543 µs |
+| Parse, read one ID and render | 325.09 µs | 292.76 µs | 60.53 µs |
+| Edit current document | 0.041 µs | 0.041 µs | 44.19 µs |
+| Edit and retain a snapshot | 110.61 µs | 0.496 µs | 45.42 µs |
 | Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
 
 ## ORC and ARC on arm64
+
+These runs used the first optimization pass at `29a80c0`.
 
 | Operation | ORC stdlib | ORC JsonValue | ARC stdlib | ARC JsonValue |
 |---|---:|---:|---:|---:|

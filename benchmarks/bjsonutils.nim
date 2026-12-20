@@ -1,6 +1,7 @@
 ## Benchmark persistent JSON text and typed conversions on the same payload.
 ##
-## Run all operations with `nim r -d:release benchmarks/bjsonutils.nim`.
+## Run the timed operations with `nim r -d:release benchmarks/bjsonutils.nim`.
+## Use `memory` to measure a single large document without edits.
 ## Pass an operation and iteration count to isolate it for a profiler.
 
 import std/[json, monotimes, os, strutils, times]
@@ -19,8 +20,8 @@ type
   Document = object
     rows: seq[Row]
 
-proc makeDocument(): Document =
-  for i in 0 ..< 256:
+proc makeDocument(rows = 256): Document =
+  for i in 0 ..< rows:
     result.rows.add Row(
       id: i,
       label: "row " & $i & " with \"quotes\" and 🌍",
@@ -40,13 +41,37 @@ let iterations =
   else:
     500
 const Operations = [
-  "all", "parse", "render", "encode", "decode", "edit", "history", "std-parse",
-  "packed-parse", "packed-decode", "packed-encode", "packed-render", "packed-edit",
-  "packed-history", "packed-forward", "forward", "std-forward", "std-render",
-  "std-encode", "std-decode", "std-edit", "std-history",
+  "all", "memory", "parse", "render", "encode", "decode", "edit", "history",
+  "std-parse", "packed-parse", "packed-decode", "packed-encode", "packed-render",
+  "packed-edit", "packed-history", "packed-forward", "forward", "std-forward",
+  "std-render", "std-encode", "std-decode", "std-edit", "std-history",
 ]
 if operation notin Operations or iterations <= 0:
   quit "Usage: bjsonutils [" & Operations.join("|") & "] [iterations]"
+
+proc measureDocumentMemory() =
+  const rows = 16_384
+  let input = $stdJsonUtils.toJson(makeDocument(rows))
+  echo input.len, " bytes, ", rows, " rows"
+  template measure(name: string, parse: untyped) =
+    block:
+      GC_fullCollect()
+      let before = getOccupiedMem()
+      let document = parse(input)
+      GC_fullCollect()
+      let retained = getOccupiedMem() - before
+      # Keep the tree live until after sampling. Only one version is held.
+      doAssert document["rows"][rows - 1]["id"].getInt == rows - 1
+      echo name, " ", retained, " bytes"
+
+  measure("stdlib", json.parseJson)
+  measure("JsonValue", parseJsonValue)
+  measure("PackedJson", parsePackedJson)
+
+if operation == "memory":
+  measureDocumentMemory()
+  quit 0
+
 let source = makeDocument()
 let text = $stdJsonUtils.toJson(source)
 let stdValue = json.parseJson(text)

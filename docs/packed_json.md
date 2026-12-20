@@ -91,6 +91,9 @@ There is no list of downstream offsets to rewrite.
 
 ## Performance
 
+See [JSON benchmarks](benchmark_jsonutils.md) for AMD64 results and
+memory retained by a single 16,384-row document.
+
 The tree indexes byte offsets. It has no index of JSON keys or array
 elements. Looking up an object member scans the whole object to resolve
 duplicates. Array access scans preceding elements. Bind a view once and
@@ -103,14 +106,14 @@ are the best of seven rounds of 500 operations.
 
 | Operation | PackedJson | JsonValue | Nim stdlib |
 |---|---:|---:|---:|
-| Parse | 58.23 µs | 231.10 µs | 245.73 µs |
-| Render an existing document | 0.51 µs | 71.92 µs | 118.55 µs |
-| Parse, read row 127's ID and render | 94.50 µs | 303.23 µs | 367.51 µs |
-| Encode a typed document | 216.76 µs | 84.36 µs | 79.34 µs |
-| Decode a typed document | 293.80 µs | 59.61 µs | 73.00 µs |
-| Replace one ID without history | 52.79 µs | 0.049 µs | 0.052 µs |
-| Replace one ID while retaining history | 52.98 µs | 0.48 µs | 96.07 µs |
-| Additional memory for 500 retained edits | 0.53 MiB | 0.99 MiB | 130.12 MiB |
+| Typed encode | 188.41 µs | 53.70 µs | 76.58 µs |
+| Typed decode | 263.19 µs | 32.97 µs | 71.66 µs |
+| Parse JSON | 56.61 µs | 229.85 µs | 244.45 µs |
+| Render JSON | 0.534 µs | 73.49 µs | 118.66 µs |
+| Parse, read one ID and render | 92.79 µs | 304.13 µs | 368.71 µs |
+| Edit current document | 52.96 µs | 0.047 µs | 0.053 µs |
+| Edit and retain a snapshot | 53.06 µs | 0.455 µs | 95.10 µs |
+| Memory for 500 retained edits | 0.53 MiB | 0.99 MiB | 130.12 MiB |
 
 The standard library column uses `std/json` for the tree and `std/jsonutils`
 for typed conversion. Packed JSON currently converts via `JsonValue`.
