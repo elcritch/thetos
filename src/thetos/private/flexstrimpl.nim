@@ -165,13 +165,13 @@ iterator runes*(s: FlexStr): Rune {.canHaveSideEffects.} =
 
 proc runeLen*(s: FlexStr): int =
   ## Counts code points using the same lead-byte widths as std/unicode.
-  result = 0
-  var i = 0
+  var total, i = 0'u
   for (p, n) in s.bytes.chunks:
-    while i < n:
-      i += runeLenAt(p.toOpenArray(0, n - 1), cast[Natural](i))
-      inc result
-    i -= n
+    while i < uint(n):
+      i += uint(runeLenAt(p.toOpenArray(0, n - 1), cast[Natural](i)))
+      inc total
+    i -= uint(n)
+  result = int(total)
 
 proc `==`*(a, b: FlexStr): bool =
   ## Compares the bytes, a leaf at a time.

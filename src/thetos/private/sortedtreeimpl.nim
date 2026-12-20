@@ -186,7 +186,7 @@ type AvlCursor[K, V] = object
   # An AVL tree of height h has at least F(h+2)-1 entries. Twice the
   # number of bits in len therefore covers every representable tree.
   path: array[2 * sizeof(int) * 8, ptr AvlNode[K, V]]
-  count: int
+  count: uint
 
 proc descendLeft[K, V](cursor: var AvlCursor[K, V], first: ptr AvlNode[K, V]) =
   var n = first

@@ -72,6 +72,19 @@ suite "ImmStr":
     check s.find("bc", high(int)) == -1
     check s.find("") == 0 and s.startsWith("") and s.endsWith("")
 
+  test "substring search stays inside the string or slice":
+    let s = toImmStr("ababa")
+    let middle = s.slice(1 .. 3)
+    check default(ImmStr).find("ab") == -1
+    check default(ImmStrSlice).find("ab") == -1
+    check s.find("ababab") == -1
+    check middle.find("baba") == -1
+    check middle.find("ab", high(int)) == -1
+    check middle.find("ab", 1) == 1
+    check middle.find("ab", 2) == -1
+    check middle.find("", middle.len) == middle.len
+    check middle.find("", middle.len + 1) == -1
+
   test "byte search respects length and start offsets":
     check default(ImmStr).find('\0') == -1
     let s = toImmStr("a\0\xff" & repeat('x', 64) & "a\0\xff")
