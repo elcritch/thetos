@@ -163,7 +163,7 @@ else:
 proc toJsonHook*[K, V; C: JsonMap[K, V]](
     value: C, opt = initToJsonOptions()
 ): JsonNode {.canRaise.} =
-  when K is JsonStringKey:
+  when K is JsonStringKey or K is cstring:
     result = newJObject()
     for key, item in pairs(value):
       result[$key] = toJson(item, opt)
@@ -176,7 +176,7 @@ proc fromJsonHook*[K, V; C: JsonMap[K, V]](
     value: var C, node: JsonNode, opt = Joptions()
 ) {.canRaise.} =
   var decoded = default(typeof(value))
-  when K is JsonStringKey:
+  when K is JsonStringKey or K is cstring:
     for key, item in node.pairs:
       decoded[jsonTo(JsonNode(tag: JString, text: key), K, opt)] = jsonTo(item, V, opt)
   else:
@@ -329,32 +329,83 @@ else:
     let key {.global.} = toImmStr(name)
     key
 
-  proc caseFields(typ: NimNode): seq[NimNode] {.compileTime.} =
-    let impl = typ.getTypeImpl
-    if impl.kind == nnkObjectTy:
-      if impl[1].kind == nnkOfInherit:
-        result = caseFields(impl[1][0])
-      for field in impl[2]:
-        if field.kind == nnkRecCase:
-          result.add(field[0])
+  proc directCases(record: NimNode): seq[NimNode] {.compileTime.} =
+    case record.kind
+    of nnkObjectTy:
+      if record[1].kind == nnkOfInherit:
+        result = directCases(record[1][0].getTypeImpl)
+      result.add directCases(record[2])
+    of nnkRecList:
+      for child in record:
+        result.add directCases(child)
+    of nnkRecCase:
+      result.add record
+    else:
+      discard
 
   macro discriminants(T: typedesc): untyped =
     var names: seq[string]
-    for field in caseFields(T.getTypeInst[1]):
-      names.add(field[0].strVal)
+    proc collect(record: NimNode) =
+      for variant in directCases(record):
+        names.add variant[0][0].strVal
+        for i in 1 ..< variant.len:
+          collect(variant[i][^1])
+
+    collect(T.getTypeInst[1].getTypeImpl)
     result = newLit(names)
 
+  template readVariantTag(previous, oldTag, node, key, opt: untyped): untyped =
+    block:
+      var tag: typeof(oldTag)
+      if node.hasKey(key):
+        tag = jsonTo(node[key], typeof(oldTag), opt)
+      elif opt.allowMissingKeys:
+        # The previous branch may have no such discriminator.
+        for name, oldField in fieldPairs(previous):
+          when name == key:
+            tag = oldField
+      tag
+
   macro initVariant(T: typedesc, previous, node, opt: typed): untyped =
-    result = nnkObjConstr.newTree(T)
-    for field in caseFields(T.getTypeInst[1]):
-      let key = newLit(field[0].strVal)
-      let oldTag = newDotExpr(previous, field[0])
-      let tag = quote:
-        (
-          if `node`.hasKey(`key`): jsonTo(`node`[`key`], typeof(`oldTag`), `opt`)
-          else: `oldTag`
+    # Select the active path before constructing the object. Assigning tags
+    # after construction can switch branches and invalidate managed fields.
+    proc construct(pending: seq[NimNode], ctor, previous, node, opt: NimNode): NimNode =
+      if pending.len == 0:
+        return ctor
+      let variant = pending[0]
+      let rest = pending[1 .. ^1]
+      let field = variant[0][0]
+      let key = newLit(field.strVal)
+      let oldTag = newDotExpr(previous, field)
+      let tag = newCall(bindSym"readVariantTag", previous, oldTag, node, key, opt)
+      var nested = false
+      for i in 1 ..< variant.len:
+        if directCases(variant[i][^1]).len > 0:
+          nested = true
+      if not nested:
+        ctor.add nnkExprColonExpr.newTree(field, tag)
+        return construct(rest, ctor, previous, node, opt)
+
+      let selected = genSym(nskLet, "selected")
+      ctor.add nnkExprColonExpr.newTree(field, selected)
+      let branches = nnkCaseStmt.newTree(selected)
+      for i in 1 ..< variant.len:
+        let branch = variant[i].copyNimTree
+        branch[^1] = construct(
+          directCases(branch[^1]) & rest, ctor.copyNimTree, previous, node, opt
         )
-      result.add(nnkExprColonExpr.newTree(field[0], tag))
+        branches.add branch
+      result = nnkBlockStmt.newTree(
+        newEmptyNode(), newStmtList(newLetStmt(selected, tag), branches)
+      )
+
+    result = construct(
+      directCases(T.getTypeInst[1].getTypeImpl),
+      nnkObjConstr.newTree(T),
+      previous,
+      node,
+      opt,
+    )
 
   template hasDiscriminants(T: typedesc): bool =
     discriminants(T).len > 0
@@ -423,15 +474,20 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
   elif T is enum:
     case opt.enumMode
     of joptEnumOrd:
-      result = newJInt(ord(value))
+      when defined(nimony) or T is Ordinal or defined(nimPreviewJsonutilsHoleyEnum):
+        result = newJInt(ord(value))
+      else:
+        result = newJString($value)
     of joptEnumSymbol:
       when defined(nimony):
         for (name, candidate) in enumCandidates(T):
           if value == candidate:
             return newJString(name)
         invalidJson("Invalid " & $T & " value")
-      else:
+      elif T is OrdinalEnum:
         result = newJString(symbolName(value))
+      else:
+        result = newJString($value)
     of joptEnumString:
       result = newJString($value)
   elif T is SomeUnsignedInt:
@@ -458,10 +514,16 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
     result = newJNull()
     if value != nil:
       result = newJString($value)
+  elif not defined(nimony) and T is pointer:
+    result = newJInt(cast[int](value))
   elif isJsonRef(T):
     result = newJNull()
-    if value != nil:
-      result = toJson(value[], opt)
+    when defined(nimony):
+      if value != nil:
+        result = toJson(value[], opt)
+    else:
+      if not system.`==`(value, nil):
+        result = toJson(value[], opt)
   elif isJsonSeq(T) or T is array or T is set:
     result = newJArray()
     for item in value:
@@ -571,6 +633,15 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} 
       value = T(node.getFloat)
   elif T is string:
     value = node.getStr
+  elif not defined(nimony) and T is cstring:
+    # Borrow directly from the source snapshot, never a temporary Nim string.
+    if node.kind == JNull:
+      value = nil
+    else:
+      requireKind(node.kind, JString)
+      value = node.text.toCString
+  elif not defined(nimony) and T is pointer:
+    value = cast[pointer](jsonTo(node, int, opt))
   elif isJsonRef(T):
     if node.kind == JNull:
       when defined(nimony):
@@ -591,12 +662,21 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} 
       value = decoded
   elif isJsonSeq(T):
     requireKind(node.kind, JArray)
+    when not defined(nimony):
+      if opt.allowMissingKeys and value.len > 0:
+        # Match std/jsonutils when patching existing sequence elements.
+        value.setLen(node.len)
+        var i = 0
+        for item in node.items:
+          fromJson(value[i], item, opt)
+          inc i
+        return
     var decoded = newSeqOfCap[typeof(value[0])](node.len)
     for item in node.items:
       decoded.add(jsonTo(item, typeof(value[0]), opt))
     value = decoded
   elif T is set:
-    var decoded = default(T)
+    var decoded = value
     for item in node.items:
       when defined(nimony):
         type Element = typeof(items(value))

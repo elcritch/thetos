@@ -664,4 +664,62 @@ proc `$`*(value: JsonValue): string =
   result = ""
   result.appendJson(value)
 
+when not defined(nimony):
+  proc getBiggestInt*(value: JsonValue, default: BiggestInt = 0): BiggestInt =
+    if value.tag == JInt: value.integer else: default
+
+  proc getInt*(value: JsonValue, default: int): int =
+    if value.tag == JInt:
+      int(value.integer)
+    else:
+      default
+
+  proc getFloat*(value: JsonValue, default: float): float =
+    if value.tag in {JFloat, JInt}: value.getFloat else: default
+
+  proc getStr*(value: JsonValue, default: string): string =
+    if value.tag == JString:
+      $value.text
+    else:
+      default
+
+  proc getBool*(value: JsonValue, default: bool): bool =
+    if value.tag == JBool: value.boolean else: default
+
+  proc getOrDefault*(node: JsonValue, key: string): JsonValue =
+    ## Returns JSON null for an absent member. Use get to distinguish absence.
+    node.get(key).get(default(JsonValue))
+
+  proc contains*(node: JsonValue, key: string): bool =
+    node.hasKey(key)
+
+  proc contains*(node: JsonValue, val: JsonValue): bool =
+    for item in node.items:
+      if item == val:
+        return true
+
+  proc add*(node: var JsonValue, key: string, val: sink JsonValue) =
+    node[key] = val
+
+  proc delete*(node: var JsonValue, key: string) =
+    requireKind(node.kind, JObject)
+    if not node.hasKey(key):
+      raiseKeyError(key)
+    node.members.del(toImmStr(key))
+
+  iterator keys*(node: JsonValue): string =
+    for key, _ in node.pairs:
+      yield $key
+
+  iterator values*(node: JsonValue): JsonValue =
+    for _, val in node.pairs:
+      yield val
+
+  proc copy*(node: JsonValue): JsonValue =
+    ## Returns an independent snapshot in O(1).
+    node
+
+  proc pretty*(node: JsonValue, indent = 2): string =
+    json.pretty(node.toJsonNode(), indent)
+
 include ./private/jsonhooks

@@ -559,3 +559,38 @@ suite "Small JSON arrays":
             i
         check array[i].getInt == expected
       check four.len == 4 and four[removed].getInt == removed
+
+suite "Persistent JSON compatibility":
+  test "nested tags select only active fields and retain missing values":
+    type Nested = object
+      case outer: bool
+      of false:
+        label: string
+      of true:
+        case inner: bool
+        of false: count: int
+        of true: text: string
+
+    var value = Nested(outer: false, label: "before")
+    let patch = Joptions(allowMissingKeys: true)
+    value.fromJson(%*{"outer": true, "count": 4}, patch)
+    check value.outer and not value.inner and value.count == 4
+    value.fromJson(%*{"inner": true, "text": "after"}, patch)
+    value.fromJson(newJObject(), patch)
+    check value.outer and value.inner and value.text == "after"
+    check value.toJson.jsonTo(Nested).text == "after"
+    expect ValueError:
+      value.fromJson(%*{"count": 3}, patch)
+    check value.text == "after"
+    value.fromJson(%*{"outer": false, "label": "done"})
+    check value.label == "done"
+
+  test "object value iteration and missing members preserve snapshot semantics":
+    var node = %*{"one": 1}
+    let snapshot = node
+    node.delete("one")
+    check node.getOrDefault("one").kind == JNull
+    var total = 0
+    for value in snapshot.values:
+      total += value.getInt
+    check total == 1

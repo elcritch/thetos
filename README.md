@@ -697,8 +697,25 @@ and sets encode as arrays. `Option.none` and nil references encode as null.
 `Joptions` controls missing and extra object fields, and `ToJsonOptions.enumMode`
 selects enum ordinals, symbols, or display strings. Node reference and copy modes
 both share the persistent snapshot. Serializing node internals with
-`joptJsonNodeAsObject` raises `ValueError`. Raw pointers and objects with nested
-case discriminators require a custom decoder.
+`joptJsonNodeAsObject` raises `ValueError`. On native Nim, nested case objects
+decode using the active discriminators. With `allowMissingKeys`, existing
+fields survive partial updates, including fields of sequence elements.
+Sparse enums default to display strings, matching Nim 2.2 and 2.4.
+Use `-d:nimPreviewJsonutilsHoleyEnum` to encode their ordinals instead.
+
+On native Nim, `copy` shares a snapshot. Object `add` and `delete` update
+a variable while earlier snapshots stay unchanged. Hooks can use `contains`,
+`keys`, `values`, `getBiggestInt`, and explicit getter defaults such as
+`node.getInt(-1)`. The original no-argument scalar getters remain strict.
+`getOrDefault` returns JSON null for a missing key. Use `get` to distinguish a
+missing key from an explicit null. `pretty` formats through a temporary
+stdlib tree. Mutable stdlib fields and reference identity are unavailable.
+
+Decoded `cstring` values and table keys borrow read-only bytes from the
+source snapshot. Keep that snapshot alive and unchanged while using them.
+Use `string` for owned text. Untyped `pointer` values round-trip as integer
+addresses without dereferencing. Never use an address from untrusted JSON.
+Typed `ptr T` values require custom hooks.
 
 | Type | JSON form |
 |---|---|
