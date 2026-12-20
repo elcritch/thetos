@@ -99,21 +99,26 @@ elements. Looking up an object member scans the whole object to resolve
 duplicates. Array access scans preceding elements. Bind a view once and
 iterate it to avoid quadratic work from repeated indexing.
 
-Run `nim r -d:release benchmarks/bjsonutils.nim all 500` to compare the
-representations. These local results used Nim 2.4.4, atomicArc, threads on,
-macOS ARM64 and the benchmark's 31,129-byte document with 256 rows. Times
-are the best of seven rounds of 500 operations.
+Run `nim r -d:release benchmarks/bjsonutils.nim all 500` with Nim 2.4.4,
+Clang, atomicArc and threads on.
+
+Results at `c7d825d` use the 256-row document (31,129 bytes). Percentages
+show the change in time or retained memory relative to the Nim stdlib.
+**Negative means less time or memory.** Each timing is the median of
+three runs, each taking the best of seven rounds of 500 operations.
+
+### Apple M3 Pro, macOS arm64
 
 | Operation | PackedJson | JsonValue | Nim stdlib |
 |---|---:|---:|---:|
-| Typed encode | 178.64 µs | 45.74 µs | 77.10 µs |
-| Typed decode | 262.25 µs | 32.69 µs | 72.17 µs |
-| Parse JSON | 56.25 µs | 227.35 µs | 244.52 µs |
-| Render JSON | 0.520 µs | 73.21 µs | 118.13 µs |
-| Parse, read one ID and render | 93.87 µs | 299.68 µs | 365.96 µs |
-| Edit current document | 55.53 µs | 0.045 µs | 0.048 µs |
-| Edit and retain a snapshot | 54.41 µs | 0.448 µs | 95.65 µs |
-| Memory for 500 retained edits | 0.53 MiB | 0.99 MiB | 130.12 MiB |
+| Typed encode | 188.804 µs (+143.1%) | 46.612 µs (−40.0%) | 77.665 µs |
+| Typed decode | 268.214 µs (+249.6%) | 33.119 µs (−56.8%) | 76.719 µs |
+| Parse JSON | 56.928 µs (−77.0%) | 231.799 µs (−6.4%) | 247.596 µs |
+| Render JSON | 0.567 µs (−99.5%) | 74.703 µs (−37.3%) | 119.053 µs |
+| Parse, read one ID and render | 97.876 µs (−73.5%) | 306.074 µs (−17.1%) | 369.252 µs |
+| Edit current document | 53.030 µs (+108,124%) | 0.048 µs (−2.0%) | 0.049 µs |
+| Edit and retain a snapshot | 53.574 µs (−46.1%) | 0.458 µs (−99.5%) | 99.316 µs |
+| Memory for 500 retained edits | 0.53 MiB (−99.6%) | 0.99 MiB (−99.2%) | 130.12 MiB |
 
 The standard library column uses `std/json` for the tree and `std/jsonutils`
 for typed conversion. Packed JSON currently converts via `JsonValue`.

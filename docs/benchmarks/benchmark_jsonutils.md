@@ -135,31 +135,36 @@ after two warmups per build.
   lookup. Typed conversion passes through JsonValue, including rendering
   and validation for encode and parsing for decode.
 
+Results at `c7d825d` use the 256-row document (31,129 bytes). Percentages
+show the change in time or retained memory relative to the Nim stdlib.
+**Negative means less time or memory.** Each timing is the median of
+three runs, each taking the best of seven rounds of 500 operations.
+
 ### Apple M3 Pro, macOS arm64
 
-| Operation | Stdlib | JsonValue | PackedJson |
+| Operation | PackedJson | JsonValue | Nim stdlib |
 |---|---:|---:|---:|
-| Typed encode | 77.10 µs | 45.74 µs | 178.64 µs |
-| Typed decode | 72.17 µs | 32.69 µs | 262.25 µs |
-| Parse JSON | 244.52 µs | 227.35 µs | 56.25 µs |
-| Render JSON | 118.13 µs | 73.21 µs | 0.520 µs |
-| Parse, read one ID and render | 365.96 µs | 299.68 µs | 93.87 µs |
-| Edit current document | 0.048 µs | 0.045 µs | 55.53 µs |
-| Edit and retain a snapshot | 95.65 µs | 0.448 µs | 54.41 µs |
-| Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
+| Typed encode | 188.804 µs (+143.1%) | 46.612 µs (−40.0%) | 77.665 µs |
+| Typed decode | 268.214 µs (+249.6%) | 33.119 µs (−56.8%) | 76.719 µs |
+| Parse JSON | 56.928 µs (−77.0%) | 231.799 µs (−6.4%) | 247.596 µs |
+| Render JSON | 0.567 µs (−99.5%) | 74.703 µs (−37.3%) | 119.053 µs |
+| Parse, read one ID and render | 97.876 µs (−73.5%) | 306.074 µs (−17.1%) | 369.252 µs |
+| Edit current document | 53.030 µs (+108,124%) | 0.048 µs (−2.0%) | 0.049 µs |
+| Edit and retain a snapshot | 53.574 µs (−46.1%) | 0.458 µs (−99.5%) | 99.316 µs |
+| Memory for 500 retained edits | 0.53 MiB (−99.6%) | 0.99 MiB (−99.2%) | 130.12 MiB |
 
 ### AMD Ryzen 7 8745HS, FreeBSD amd64
 
-| Operation | Stdlib | JsonValue | PackedJson |
+| Operation | PackedJson | JsonValue | Nim stdlib |
 |---|---:|---:|---:|
-| Typed encode | 60.03 µs | 55.90 µs | 157.07 µs |
-| Typed decode | 57.83 µs | 31.61 µs | 254.97 µs |
-| Parse JSON | 235.12 µs | 221.96 µs | 38.66 µs |
-| Render JSON | 91.11 µs | 61.35 µs | 0.544 µs |
-| Parse, read one ID and render | 327.35 µs | 285.24 µs | 67.89 µs |
-| Edit current document | 0.042 µs | 0.040 µs | 46.11 µs |
-| Edit and retain a snapshot | 110.60 µs | 0.495 µs | 46.70 µs |
-| Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
+| Typed encode | 154.573 µs (+161.5%) | 55.411 µs (−6.3%) | 59.121 µs |
+| Typed decode | 257.021 µs (+345.2%) | 30.646 µs (−46.9%) | 57.728 µs |
+| Parse JSON | 37.258 µs (−83.8%) | 225.225 µs (−1.8%) | 229.401 µs |
+| Render JSON | 0.546 µs (−99.4%) | 61.833 µs (−32.2%) | 91.231 µs |
+| Parse, read one ID and render | 57.473 µs (−82.1%) | 287.965 µs (−10.4%) | 321.391 µs |
+| Edit current document | 42.089 µs (+100,112%) | 0.041 µs (−2.4%) | 0.042 µs |
+| Edit and retain a snapshot | 42.500 µs (−61.5%) | 0.486 µs (−99.6%) | 110.308 µs |
+| Memory for 500 retained edits | 0.53 MiB (−99.6%) | 0.99 MiB (−99.2%) | 130.12 MiB |
 
 ## ORC and ARC on arm64
 
