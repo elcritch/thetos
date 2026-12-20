@@ -57,8 +57,11 @@ jobs:
       - name: Run tests
         run: atlas-run tests --only-errors -- $NIM_ARGS
 
+      - name: Check shared JSON tests against std/jsonutils
+        run: atlas-run tests --only-errors tjsonhookcompat tjsonutilscompat -- $NIM_ARGS -d:thetosTestStdJson
+
       - name: Run container tests with --threads:off
-        run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tjsonutils tpriorityqueue ttrierecord tcollectionsnapshot tmeasuredvec timmvec tflashmap -- $NIM_ARGS --threads:off
+        run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tjsonutils tpackedjson tpriorityqueue ttrierecord tcollectionsnapshot tmeasuredvec timmvec tflashmap -- $NIM_ARGS --threads:off
 
       - name: Run container tests against thetos/local
         run: atlas-run tests --only-errors ttriemap torderedmap ttriemultimap ttriebag ttrieset tsortedcollections ttrievec tflexvec tbox timmstr tflexstr tpriorityqueue -- $NIM_ARGS -d:thetosTestLocal

@@ -643,7 +643,7 @@ are mostly read, `ImmStr` or `string` is faster.
 
 The string benchmarks compare `string`, `ImmStr` and `FlexStr` across
 copying, hashing, reading, building, and editing.
-[String benchmarks on arm64 and amd64](docs/benchmark_std_string.md)
+[String benchmarks on arm64 and amd64](docs/benchmarks/benchmark_std_string.md)
 
 API: `toFlexStr`, `len`, `[]` (also `^i` and slices), `take`, `drop`, `&`,
 `add`, `insert`, `erase`, `replace`, `isEmpty`, `$`, `toImmStr`, `items`,
@@ -665,56 +665,37 @@ assert before["items"].jsonTo(seq[int]) == @[1, 2]
 assert after["items"].jsonTo(seq[int]) == @[1, 2, 3]
 ```
 
-Typed conversions build and read the persistent tree directly. Define
-`toJsonHook` and `fromJsonHook` in scope for your type. The conversion
-engine prefers a hook that accepts options and also accepts a hook that
-omits them. Options propagate to nested fields and collection elements.
+Use `toJson` to encode typed values, `jsonTo` to construct a value, and
+`fromJson` to update one. These conversions support custom hooks, field
+naming conventions, enum formats and optional NaN conversion to JSON null.
+
+See the [JSON utilities guide](docs/jsonutils.md) for examples, lookup and
+editing APIs, conversion options, collection formats and stdlib compatibility.
+
+The JSON benchmarks cover text I/O, typed conversions, and edit history.
+[JSON benchmarks on arm64 and amd64](docs/benchmarks/benchmark_jsonutils.md)
+
+## Packed JSON
+
+Import `thetos/unstable/packedjson` to validate a document, read a few fields and
+forward the original bytes with selected values replaced. This experimental
+API preserves whitespace, duplicate keys, escapes and number spelling.
 
 ```nim
 import thetos/jsonutils
+import thetos/unstable/packedjson
 
-type UserId = distinct string
-
-proc toJsonHook(id: UserId, opt: ToJsonOptions): JsonNode =
-  newJString(string(id))
-
-proc fromJsonHook(id: var UserId, node: JsonNode, opt: Joptions) =
-  id = UserId(node.getStr)
-
-let ids = parseJson("""["user-7"]""").jsonTo(seq[UserId])
-assert toJson(ids) == %*["user-7"]
+let before = parsePackedJson("""{ "id": 7, "tags": ["a","b"] }""")
+let saved = before["tags"][1]
+let after = before.replacePath(("id",), toJson(1200))
+assert saved.getStr == "b"
+assert before["id"].getInt == 7
+assert $after == """{ "id": 1200, "tags": ["a","b"] }"""
 ```
 
-Here `JsonNode` aliases `JsonValue`. The hook signatures, option names,
-scalar constructors, `add`, and object assignment support common hook bodies
-written for `std/[json, jsonutils]`. Switching imports recompiles those hooks
-for the chosen node type. `getStr` returns a Nim string and `getImmStr` shares
-the stored bytes. Use `put` to replace nested members while retaining snapshots.
-Use `toJsonValue` and `toJsonNode` at boundaries with mutable stdlib trees.
-
-Objects and named tuples encode as objects. Positional tuples, arrays, sequences
-and sets encode as arrays. `Option.none` and nil references encode as null.
-`Joptions` controls missing and extra object fields, and `ToJsonOptions.enumMode`
-selects enum ordinals, symbols, or display strings. Node reference and copy modes
-both share the persistent snapshot. Serializing node internals with
-`joptJsonNodeAsObject` raises `ValueError`. Raw pointers and objects with nested
-case discriminators require a custom decoder.
-
-| Type | JSON form |
-|---|---|
-| `ImmStr`, `FlexStr` | String |
-| `TrieVec`, `FlexVec`, `FlexDeque`, `TrieSet` | Array. Set order is unspecified. |
-| `PriorityQueue` | Array in removal order, including duplicates. |
-| `SortedSet` | Array in ascending order |
-| `TrieMap` or `SortedMap` with string-like keys (`string`, `ImmStr`, `FlexStr`) | Object |
-| `TrieMap` or `SortedMap` with other key types | Array of `[key, value]` pairs |
-| `OrderedMap` | Array of `[key, value]` pairs in insertion order, including for string keys |
-| `TrieMultiMap` | Array of `[key, value]` pairs preserving duplicates. |
-| `TrieBag` | Array of `[item, positiveCount]` pairs. Decoding adds counts for repeated items. |
-| `Box` | `[]` when empty, `[value]` when populated |
-
-The JSON benchmarks cover text I/O, typed conversions, and edit history.
-[JSON benchmarks on arm64 and amd64](docs/benchmark_jsonutils.md)
+Lookups scan the source. Use `JsonValue` for repeated random access or
+frequent edits. See [Packed JSON](docs/packed_json.md) for storage,
+ownership and benchmark results.
 
 ## Box
 
@@ -1060,7 +1041,7 @@ With 128 workers incrementing **one shared counter** on the same machine,
 Thetos took 125.2 ns/op and WebKit took 81.6 ns/op. With 128 rounds of
 arithmetic inside the critical section, they took 2,309.9 and 2,223.6 ns/op
 respectively. The short counter timings varied between runs at this level of
-oversubscription. [Full results, workload definitions, and benchmark commands](benchmarks/lock-results.md)
+oversubscription. [Full results, workload definitions, and benchmark commands](docs/benchmarks/lock-results.md)
 
 ## Thread-safety contract
 

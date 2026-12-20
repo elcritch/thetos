@@ -446,6 +446,19 @@ type
     id: int
 
 suite "Native standard types":
+  test "contiguous enums decode ordinals, symbols and display strings":
+    type OffsetEnum = enum
+      firstOffset = (4, "first-offset")
+      lastOffset = "last-offset"
+
+    check newJInt(4).jsonTo(OffsetEnum) == firstOffset
+    check newJString("lastOffset").jsonTo(OffsetEnum) == lastOffset
+    check newJString("last-offset").jsonTo(OffsetEnum) == lastOffset
+    expect ValueError:
+      discard newJInt(3).jsonTo(OffsetEnum)
+    expect ValueError:
+      discard newJInt(6).jsonTo(OffsetEnum)
+
   test "sparse enum symbols, ordinals and strings work in containers":
     for mode in [joptEnumOrd, joptEnumSymbol, joptEnumString]:
       let data = @[lastWire].toHashSet
@@ -471,3 +484,197 @@ suite "Native standard types":
     check node.jsonTo(seq[Row], Joptions(allowExtraKeys: true))[0].nr == 1
     expect ValueError:
       discard newJObject().jsonTo(Row)
+
+type
+  FailingField = distinct int
+  ReplacingField = distinct int
+
+proc toJsonHook(value: FailingField): JsonValue =
+  raise newException(ValueError, "field encoding failed")
+
+var hookSource: JsonValue
+
+proc fromJsonHook(value: var ReplacingField, node: JsonValue) =
+  hookSource = newJNull()
+  value = ReplacingField(node.getInt)
+
+suite "Fixed JSON fields":
+  test "a hook can release the source during decoding":
+    type Record = object
+      first: ReplacingField
+      second: string
+
+    hookSource = parseJsonValue("""{"first":7,"second":"saved"}""")
+    let decoded = hookSource.jsonTo(Record)
+    check hookSource.kind == JNull
+    check int(decoded.first) == 7
+    check decoded.second == "saved"
+
+  test "shared hash slots survive a round trip and a persistent update":
+    let row = (id: 7, label: "row", active: true, score: 2.5, tags: @["a", "b"])
+    let encoded = toJson(row)
+    check encoded.len == 5
+    check encoded.jsonTo(typeof(row)) == row
+    let changed = encoded.put("score", toJson(9.0))
+    check changed["label"].getStr == "row"
+    check changed["score"].getFloat == 9.0
+    check encoded["score"].getFloat == 2.5
+
+  test "a raising field hook releases a partially built object":
+    let before = liveAllocations()
+    expect ValueError:
+      discard toJson((label: "allocated", id: 1, fail: FailingField(0), score: 2.5))
+    check liveAllocations() == before
+
+suite "Small JSON arrays":
+  test "a shared four-element array grows without changing snapshots":
+    let baseline = liveAllocations()
+    block:
+      let original = parseJsonValue("""[{"id":1},"two",[3],null]""")
+      var changed = original
+      changed.setPath((0, "id"), newJInt(10))
+      let saved = changed
+      changed.add(changed[0])
+      check original[0]["id"].getInt == 1
+      check saved.len == 4 and saved[0]["id"].getInt == 10
+      check changed.len == 5 and changed[4]["id"].getInt == 10
+      changed.setPath((4, "id"), newJInt(20))
+      check changed[0]["id"].getInt == 10
+      check changed[4]["id"].getInt == 20
+    check liveAllocations() == baseline
+
+  test "construction, erasure and growth across leaf boundaries":
+    let four = initJsonArray([newJInt(0), newJInt(1), newJInt(2), newJInt(3)])
+    check four == toJsonValue(json.parseJson("[0,1,2,3]"))
+    check four == persistent.toJson(@[0, 1, 2, 3])
+    for removed in 0 ..< four.len:
+      var array = four.erase(removed)
+      for i in 3 .. 65:
+        array = array.pushBack(newJInt(i))
+      for i in 0 ..< array.len:
+        let expected =
+          if i < 3 and i >= removed:
+            i + 1
+          else:
+            i
+        check array[i].getInt == expected
+      check four.len == 4 and four[removed].getInt == removed
+
+suite "Persistent JSON compatibility":
+  test "nested tags select only active fields and retain missing values":
+    type Nested = object
+      case outer: bool
+      of false:
+        label: string
+      of true:
+        case inner: bool
+        of false: count: int
+        of true: text: string
+
+    var value = Nested(outer: false, label: "before")
+    let patch = Joptions(allowMissingKeys: true)
+    value.fromJson(%*{"outer": true, "count": 4}, patch)
+    check value.outer and not value.inner and value.count == 4
+    value.fromJson(%*{"inner": true, "text": "after"}, patch)
+    value.fromJson(newJObject(), patch)
+    check value.outer and value.inner and value.text == "after"
+    check value.toJson.jsonTo(Nested).text == "after"
+    expect ValueError:
+      value.fromJson(%*{"count": 3}, patch)
+    check value.text == "after"
+    value.fromJson(%*{"outer": false, "label": "done"})
+    check value.label == "done"
+
+  test "object value iteration and missing members preserve snapshot semantics":
+    var node = %*{"one": 1}
+    let snapshot = node
+    node.delete("one")
+    check node.getOrDefault("one").kind == JNull
+    var total = 0
+    for value in snapshot.values:
+      total += value.getInt
+    check total == 1
+
+suite "Typed JSON wire options":
+  test "field case applies to nested objects and named tuples, preserving map keys":
+    type Row = object
+      HTTPServerID: int
+
+    let data = (userRows: @[Row(HTTPServerID: 8)], rawMap: {"keepMe": 1}.toTable)
+    for (style, outer, inner, mapping) in [
+      (jfcOriginal, "userRows", "HTTPServerID", "rawMap"),
+      (jfcSnake, "user_rows", "http_server_id", "raw_map"),
+      (jfcKebab, "user-rows", "http-server-id", "raw-map"),
+      (jfcCamel, "userRows", "httpServerId", "rawMap"),
+      (jfcPascal, "UserRows", "HttpServerId", "RawMap"),
+      (jfcUpperSnake, "USER_ROWS", "HTTP_SERVER_ID", "RAW_MAP"),
+    ]:
+      let node = toJson(data, ToJsonOptions(fieldCase: style))
+      check node[outer][0][inner].getInt == 8
+      check node[mapping]["keepMe"].getInt == 1
+      check node.jsonTo(typeof(data), Joptions(fieldCase: style)) == data
+
+  test "strict and lenient matching apply to variant tags and fields":
+    type Reply = object
+      case isReady: bool
+      of true: jobStatus: Status
+      of false: errorMsg: string
+
+    let strict = Joptions(fieldCase: jfcSnake)
+    let loose = Joptions(lenient: true)
+    let node = %*{"is_ready": true, "job_status": "ready"}
+    let reply = node.jsonTo(Reply, strict)
+    check reply.jobStatus == ready
+    check reply.toJson(ToJsonOptions(fieldCase: jfcSnake, enumMode: joptEnumString)) ==
+      node
+    let mixed = %*{"IS-READY": true, "JobStatus": "READY"}
+    expect ValueError:
+      discard mixed.jsonTo(Reply, strict)
+    check mixed.jsonTo(Reply, loose).jobStatus == ready
+    expect ValueError:
+      discard (%*{"isReady": false, "is_ready": true}).jsonTo(Reply, loose)
+    expect ValueError:
+      discard (%*{"isReady": true}).jsonTo(Reply, loose)
+
+  test "explicit integer and string enum representations include sparse enums":
+    let number = toJson(lastWire, ToJsonOptions(enumMode: joptEnumInt))
+    let text = toJson(lastWire, ToJsonOptions(enumMode: joptEnumString))
+    check number == newJInt(7)
+    check text == newJString("last-wire")
+    let ints = Joptions(enumInput: jeiInteger)
+    let strings = Joptions(enumInput: jeiString)
+    check number.jsonTo(WireEnum, ints) == lastWire
+    check text.jsonTo(WireEnum, strings) == lastWire
+    expect ValueError:
+      discard number.jsonTo(WireEnum, strings)
+    expect ValueError:
+      discard text.jsonTo(WireEnum, ints)
+    expect ValueError:
+      discard newJInt(3).jsonTo(WireEnum, ints)
+    expect ValueError:
+      discard newJString("LAST_WIRE").jsonTo(WireEnum)
+    check newJString("LAST_WIRE").jsonTo(WireEnum, Joptions(lenient: true)) == lastWire
+
+  test "null represents NaN only for opted-in typed floats":
+    let opts = Joptions(nanAsNull: true)
+    let node =
+      toJson((float32(NaN), NaN, Inf, -Inf, 1.5), ToJsonOptions(nanAsNull: true))
+    check node == %*[nil, nil, "inf", "-inf", 1.5]
+    let data = node.jsonTo((float32, float64, float, float, float), opts)
+    check data[0] != data[0] and data[1] != data[1]
+    check data[2] == Inf and data[3] == -Inf and data[4] == 1.5
+    check newJNull().jsonTo(Option[float], opts).isNone
+    check toJson(NaN).getStr == "nan"
+    expect ValueError:
+      discard newJNull().jsonTo(float)
+
+  test "lenient enum matching rejects ambiguous display strings":
+    type Ambiguous = enum
+      one = "a-b"
+      two = "a_b"
+
+    var value = two
+    expect ValueError:
+      value.fromJson(newJString("AB"), Joptions(lenient: true))
+    check value == two
+    check newJString("a-b").jsonTo(Ambiguous) == one

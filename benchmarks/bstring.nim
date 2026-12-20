@@ -3,7 +3,7 @@
 ## Run with:
 ##   nim r -d:danger benchmarks/bstring.nim
 ##
-## Results and discussion in docs/benchmark_std_string.md.
+## Results and discussion in docs/benchmarks/benchmark_std_string.md.
 
 import std/[monotimes, times, strutils, hashes]
 import thetos

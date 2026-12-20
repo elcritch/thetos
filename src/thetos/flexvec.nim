@@ -37,7 +37,8 @@ runnableExamples:
 when defined(nimony):
   import ./private/nimonyflexvec
   export nimonyflexvec except
-    MultiKey, MultiEntry, entriesBetween, nextKeyStart, writableValue, multiBoxValue
+    MultiKey, MultiEntry, entriesBetween, nextKeyStart, writableValue, addSmall,
+    multiBoxValue
 else:
   import std/[hashes, macros, options, typetraits]
   import ./private/core

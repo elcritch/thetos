@@ -135,6 +135,56 @@ proc get*[V](m: TrieMap[ImmStr, V], key: ImmStrSlice): Option[V] =
   m.valueOption(key)
 
 when not defined(nimony):
+  # Private builder for fixed JSON object fields. Populate each declared
+  # key once, before exposing the map. Zeroed slots make partial trees
+  # safe to release if a field's encoding hook raises.
+  type RootLayout = tuple[data, children: uint32]
+
+  proc includeKey(layout: var RootLayout, key: string) {.used.} =
+    # ImmStr and string share the same hash.
+    let bit = bitpos(keyHash(key), 0)
+    layout.children = layout.children or (layout.data and bit)
+    layout.data = (layout.data or bit) and not layout.children
+
+  proc initFields[V](m: var TrieMap[ImmStr, V], layout: RootLayout) {.used.} =
+    if layout.data == 0 and layout.children == 0:
+      return
+    m.root = allocChamp[MapEntry[ImmStr, V]](
+      countSetBits(layout.data), countSetBits(layout.children)
+    )
+    m.root.datamap = layout.data
+    m.root.nodemap = layout.children
+    m.size = countSetBits(layout.data)
+
+  proc fieldHash(name: static string): uint64 =
+    let h {.global.} = keyHash(name)
+    h
+
+  proc addField[V](
+      m: var TrieMap[ImmStr, V], h: uint64, key: ImmStr, value: sink V
+  ) {.used, inline.} =
+    let bit = bitpos(h, 0)
+    let n = m.root
+    if (n.datamap and bit) != 0:
+      initEntry(
+        addr n.entryArr[index(n.datamap, bit)],
+        MapEntry[ImmStr, V](key: key, value: value),
+      )
+    elif champInsert(
+      n.childArr[index(n.nodemap, bit)],
+      champBits,
+      h,
+      MapEntry[ImmStr, V](key: key, value: value),
+    ):
+      inc m.size
+
+  proc findField[V](
+      m: TrieMap[ImmStr, V], name: string, h: uint64
+  ): ptr V {.used, inline.} =
+    let e = champFind(m.root, name, h)
+    if e != nil:
+      result = addr e.value
+
   proc findValue[K, V](m: TrieMap[K, V], key: K): ptr V {.inline.} =
     # Valid while `m`'s nodes are alive and unchanged.
     let e = m.findEntry(key)
@@ -323,6 +373,12 @@ proc toTrieMap*[K, V](pairs: openArray[(K, V)]): TrieMap[K, V] =
   result = TrieMap[K, V]()
   for (k, v) in pairs:
     result[k] = v
+
+when not defined(nimony):
+  template visitBorrowedPairs[K, V](m: TrieMap[K, V], visit: untyped) {.used.} =
+    # Private traversal for readers that keep m alive and never mutate it.
+    for entry in champEntries(m.root):
+      visit(entry.key, entry.value)
 
 iterator pairs*[K, V](m: TrieMap[K, V]): (K, V) {.canHaveSideEffects.} =
   let keep = `=dup`(m) # iterate a snapshot even if `m` is reassigned

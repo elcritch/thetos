@@ -180,7 +180,7 @@ gathers the bytes into a flat buffer.
 
 ## Reproducing
 
-Run the benchmark from the repository root. [Benchmark program](../benchmarks/bstring.nim)
+Run the benchmark from the repository root. [Benchmark program](../../benchmarks/bstring.nim)
 
 ```sh
 nim r -d:danger benchmarks/bstring.nim

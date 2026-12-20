@@ -136,6 +136,21 @@ proc checkMalformed() =
     except ErrorCode as error:
       assert error == JsonParsingError
 
+proc checkWireOptions() {.canRaise.} =
+  type Row = object
+    jobMode: Mode
+    myFloat: float
+
+  let row = Row(jobMode: ready, myFloat: NaN)
+  let encoded = toJson(
+    row, ToJsonOptions(fieldCase: jfcSnake, nanAsNull: true, enumMode: joptEnumString)
+  )
+  assert encoded["job_mode"].getStr == "Ready"
+  assert encoded["my_float"].kind == JNull
+  let decoded = jsonTo(encoded, Row, Joptions(lenient: true, nanAsNull: true))
+  assert decoded.jobMode == ready and decoded.myFloat != decoded.myFloat
+  assert toJson(large, ToJsonOptions(enumMode: joptEnumInt)).getInt == 7
+
 proc checkConversionError() {.canRaise.} =
   var bag = toTrieBag(["kept"])
   let malformed = parseJsonValue("""[["new",2],["bad",0]]""")
@@ -152,5 +167,6 @@ onRaiseQuit checkConversions()
 onRaiseQuit checkCollectionHooks()
 onRaiseQuit checkNativeTypes()
 checkMalformed()
+onRaiseQuit checkWireOptions()
 onRaiseQuit checkConversionError()
 assert liveAllocations() == before, "JSON test leaked a tracked allocation"

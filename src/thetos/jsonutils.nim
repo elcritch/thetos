@@ -39,10 +39,10 @@ import
 from ./local import `[]`, `[]=`, `$`, add, incl, isEmpty, items, len, pairs, push
 from ./private/core import raiseIndex, raiseKeyError, resetOnError
 when defined(nimony):
-  from ./private/nimonyflexvec import writableValue
+  from ./private/nimonyflexvec import writableValue, addSmall
   from ./private/nimonytriemap import findWritableValue
 else:
-  from ./flexvec {.all.} as vectors import writableValue
+  from ./flexvec {.all.} as vectors import writableValue, addSmall
   from ./triemap {.all.} as maps import findWritableValue
 include ./private/compat2
 
@@ -105,9 +105,12 @@ proc isRawNumber*(value: JsonValue): bool {.inline.} =
   ## Whether a `JString` holds an unquoted numeric literal.
   value.tag == JString and value.rawNumber
 
-proc requireKind(actual, expected: JsonNodeKind) {.inline, canRaise.} =
+proc wrongKind(actual, expected: JsonNodeKind) {.noinline, noreturn, canRaise.} =
+  invalidJson("Expected " & $expected & ", got " & $actual)
+
+template requireKind(actual, expected: JsonNodeKind) =
   if actual != expected:
-    invalidJson("Expected " & $expected & ", got " & $actual)
+    wrongKind(actual, expected)
 
 proc getBool*(value: JsonValue): bool {.canRaise.} =
   ## Returns a boolean, or raises `ValueError` for a different kind.
@@ -135,11 +138,14 @@ proc getImmStr*(value: JsonValue): ImmStr {.canRaise.} =
 
 proc getStr*(value: JsonValue): string {.canRaise.} =
   ## Copies the text into a Nim string. Use `getImmStr` to share its storage.
-  $value.getImmStr
+  requireKind(value.tag, JString)
+  $value.text
 
 proc initJsonArray*(values: openArray[JsonValue] = []): JsonValue =
   ## Creates a JSON array containing the given values in order.
-  JsonValue(tag: JArray, elements: toFlexVec(values))
+  result = JsonValue(tag: JArray)
+  for item in values:
+    result.elements.addSmall(item)
 
 proc initJsonObject*(fields: openArray[(string, JsonValue)] = []): JsonValue =
   ## Creates a JSON object. If a key occurs twice, its last value wins.
@@ -291,7 +297,7 @@ proc pushBack*(value: sink JsonValue, item: sink JsonValue): JsonValue {.canRais
   ## Returns an array with `item` appended.
   requireKind(value.tag, JArray)
   result = value
-  result.elements.add(item)
+  result.elements.addSmall(item)
 
 proc erase*[K: string | ImmStr](value: sink JsonValue, key: K): JsonValue {.canRaise.} =
   ## Returns an object without `key`.
@@ -396,7 +402,7 @@ proc fromNode(node: json.JsonNode, depth: int): JsonValue {.canRaise.} =
     of JArray:
       result = JsonValue(tag: JArray)
       for item in node:
-        result.elements.add(fromNode(item, depth + 1))
+        result.elements.addSmall(fromNode(item, depth + 1))
     of JObject:
       result = JsonValue(tag: JObject)
       for key, item in node:
@@ -531,7 +537,7 @@ proc readValue(parser: var JsonParser, depth: int): JsonValue {.canRaise.} =
       result = JsonValue(tag: JArray)
       discard parser.getTok()
       while parser.tok != tkBracketRi:
-        result.elements.add(parser.readValue(depth + 1))
+        result.elements.addSmall(parser.readValue(depth + 1))
         if parser.tok != tkComma:
           break
         discard parser.getTok()
@@ -577,29 +583,31 @@ proc appendQuoted(output: var string, text: openArray[char]) =
     if c < ' ' or c in {'"', '\\'}:
       if i > start:
         output.add(text.toOpenArray(start, i - 1))
-      when defined(nimony):
-        case c
-        of '\n':
-          output.add("\\n")
-        of '\b':
-          output.add("\\b")
-        of '\f':
-          output.add("\\f")
-        of '\t':
-          output.add("\\t")
-        of '\r':
-          output.add("\\r")
-        of '"':
-          output.add("\\\"")
-        of '\\':
-          output.add("\\\\")
+      case c
+      of '\n':
+        output.add("\\n")
+      of '\b':
+        output.add("\\b")
+      of '\f':
+        output.add("\\f")
+      of '\t':
+        output.add("\\t")
+      of '\v':
+        when defined(nimony):
+          output.add("\\u000B")
         else:
-          const hex = "0123456789ABCDEF"
-          output.add("\\u00")
-          output.add(hex[ord(c) shr 4])
-          output.add(hex[ord(c) and 15])
+          output.add("\\u000b")
+      of '\r':
+        output.add("\\r")
+      of '"':
+        output.add("\\\"")
+      of '\\':
+        output.add("\\\\")
       else:
-        json.escapeJsonUnquoted($c, output)
+        const hex = "0123456789ABCDEF"
+        output.add("\\u00")
+        output.add(hex[ord(c) shr 4])
+        output.add(hex[ord(c) and 15])
       start = i + 1
   if start < text.len:
     output.add(text.toOpenArray(start, text.high))
@@ -612,7 +620,10 @@ proc appendJson(output: var string, value: JsonValue) =
   of JBool:
     output.add(if value.boolean: "true" else: "false")
   of JInt:
-    output.add($value.integer)
+    when defined(nimony):
+      output.add($value.integer)
+    else:
+      output.addInt(value.integer)
   of JFloat:
     output.addFloat(value.real)
   of JString:
@@ -632,18 +643,83 @@ proc appendJson(output: var string, value: JsonValue) =
   of JObject:
     output.add('{')
     var first = true
-    for key, item in value.members:
+    template appendMember(key, item: untyped) =
       if not first:
         output.add(',')
       first = false
       output.appendQuoted(borrowBytes(key))
       output.add(':')
       output.appendJson(item)
+
+    when defined(nimony):
+      for key, item in value.members:
+        appendMember(key, item)
+    else:
+      # Rendering holds the source alive and never calls user code.
+      maps.visitBorrowedPairs(value.members, appendMember)
     output.add('}')
 
 proc `$`*(value: JsonValue): string =
   ## Renders compact JSON. Object member order is unspecified.
   result = ""
   result.appendJson(value)
+
+when not defined(nimony):
+  proc getBiggestInt*(value: JsonValue, default: BiggestInt = 0): BiggestInt =
+    if value.tag == JInt: value.integer else: default
+
+  proc getInt*(value: JsonValue, default: int): int =
+    if value.tag == JInt:
+      int(value.integer)
+    else:
+      default
+
+  proc getFloat*(value: JsonValue, default: float): float =
+    if value.tag in {JFloat, JInt}: value.getFloat else: default
+
+  proc getStr*(value: JsonValue, default: string): string =
+    if value.tag == JString:
+      $value.text
+    else:
+      default
+
+  proc getBool*(value: JsonValue, default: bool): bool =
+    if value.tag == JBool: value.boolean else: default
+
+  proc getOrDefault*(node: JsonValue, key: string): JsonValue =
+    ## Returns JSON null for an absent member. Use get to distinguish absence.
+    node.get(key).get(default(JsonValue))
+
+  proc contains*(node: JsonValue, key: string): bool =
+    node.hasKey(key)
+
+  proc contains*(node: JsonValue, val: JsonValue): bool =
+    for item in node.items:
+      if item == val:
+        return true
+
+  proc add*(node: var JsonValue, key: string, val: sink JsonValue) =
+    node[key] = val
+
+  proc delete*(node: var JsonValue, key: string) =
+    requireKind(node.kind, JObject)
+    if not node.hasKey(key):
+      raiseKeyError(key)
+    node.members.del(toImmStr(key))
+
+  iterator keys*(node: JsonValue): string =
+    for key, _ in node.pairs:
+      yield $key
+
+  iterator values*(node: JsonValue): JsonValue =
+    for _, val in node.pairs:
+      yield val
+
+  proc copy*(node: JsonValue): JsonValue =
+    ## Returns an independent snapshot in O(1).
+    node
+
+  proc pretty*(node: JsonValue, indent = 2): string =
+    json.pretty(node.toJsonNode(), indent)
 
 include ./private/jsonhooks

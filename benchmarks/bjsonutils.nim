@@ -1,11 +1,13 @@
 ## Benchmark persistent JSON text and typed conversions on the same payload.
 ##
-## Run all operations with `nim r -d:release benchmarks/bjsonutils.nim`.
+## Run the timed operations with `nim r -d:release benchmarks/bjsonutils.nim`.
+## Use `memory` to measure a single large document without edits.
 ## Pass an operation and iteration count to isolate it for a profiler.
 
 import std/[json, monotimes, os, strutils, times]
 import std/jsonutils as stdJsonUtils
 import thetos/jsonutils as persistent
+import thetos/unstable/packedjson
 
 type
   Row = object
@@ -18,8 +20,8 @@ type
   Document = object
     rows: seq[Row]
 
-proc makeDocument(): Document =
-  for i in 0 ..< 256:
+proc makeDocument(rows = 256): Document =
+  for i in 0 ..< rows:
     result.rows.add Row(
       id: i,
       label: "row " & $i & " with \"quotes\" and 🌍",
@@ -39,15 +41,42 @@ let iterations =
   else:
     500
 const Operations = [
-  "all", "parse", "render", "encode", "decode", "edit", "history", "std-parse",
+  "all", "memory", "parse", "render", "encode", "decode", "edit", "history",
+  "std-parse", "packed-parse", "packed-decode", "packed-encode", "packed-render",
+  "packed-edit", "packed-history", "packed-forward", "forward", "std-forward",
   "std-render", "std-encode", "std-decode", "std-edit", "std-history",
 ]
 if operation notin Operations or iterations <= 0:
   quit "Usage: bjsonutils [" & Operations.join("|") & "] [iterations]"
+
+proc measureDocumentMemory() =
+  const rows = 16_384
+  let input = $stdJsonUtils.toJson(makeDocument(rows))
+  echo input.len, " bytes, ", rows, " rows"
+  template measure(name: string, parse: untyped) =
+    block:
+      GC_fullCollect()
+      let before = getOccupiedMem()
+      let document = parse(input)
+      GC_fullCollect()
+      let retained = getOccupiedMem() - before
+      # Keep the tree live until after sampling. Only one version is held.
+      doAssert document["rows"][rows - 1]["id"].getInt == rows - 1
+      echo name, " ", retained, " bytes"
+
+  measure("stdlib", json.parseJson)
+  measure("JsonValue", parseJsonValue)
+  measure("PackedJson", parsePackedJson)
+
+if operation == "memory":
+  measureDocumentMemory()
+  quit 0
+
 let source = makeDocument()
 let text = $stdJsonUtils.toJson(source)
 let stdValue = json.parseJson(text)
 let value = parseJsonValue(text)
+let packed = parsePackedJson(text)
 echo text.len, " bytes, ", source.rows.len, " rows"
 
 var checksum: int
@@ -73,6 +102,21 @@ template repeatBench(name: string, measure: untyped) =
     for i in 0 ..< iterations:
       checksum = checksum +% measure
 
+repeatBench("packed-parse", parsePackedJson(text).pieceCount)
+repeatBench("packed-render", ($packed).len)
+repeatBench("packed-encode", parsePackedJson($persistent.toJson(source)).pieceCount)
+repeatBench(
+  "packed-decode", persistent.jsonTo(packed.root.toJsonValue, Document).rows.len
+)
+
+template forward(document: untyped): int =
+  block:
+    let parsed = document
+    int(parsed["rows"][127]["id"].getInt) + ($parsed).len
+
+repeatBench("packed-forward", forward(parsePackedJson(text)))
+repeatBench("std-forward", forward(json.parseJson(text)))
+repeatBench("forward", forward(parseJsonValue(text)))
 repeatBench("std-parse", json.parseJson(text)["rows"].len)
 repeatBench("parse", parseJsonValue(text)["rows"].len)
 repeatBench("std-render", ($stdValue).len)
@@ -88,6 +132,9 @@ proc editRow(document: json.JsonNode, rowIndex, id: int) =
 proc editRow(document: var JsonValue, rowIndex, id: int) =
   document.setPath(("rows", rowIndex, "id"), persistent.toJson(id))
 
+proc editRow(document: var PackedJson, rowIndex, id: int) =
+  document = document.replacePath(("rows", rowIndex, "id"), persistent.toJson(id))
+
 template benchEdit(name: string, freshDocument: untyped) =
   if selected(name):
     var current = freshDocument
@@ -101,6 +148,7 @@ template benchEdit(name: string, freshDocument: untyped) =
     doAssert actual == id
     checksum = checksum +% int(actual)
 
+benchEdit("packed-edit", parsePackedJson(text))
 benchEdit("std-edit", json.parseJson(text))
 benchEdit("edit", parseJsonValue(text))
 
@@ -123,6 +171,9 @@ template benchHistory(name: string, initial, edit: untyped) =
       "-retained ",
       formatFloat(retainedBytes.float / (1024 * 1024), ffDecimal, 2),
       " MiB"
+
+benchHistory("packed-history", packed):
+  previous.replacePath(("rows", rowIndex, "id"), persistent.toJson(id))
 
 benchHistory("std-history", stdValue):
   let changed = previous.copy()
