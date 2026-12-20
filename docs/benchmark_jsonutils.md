@@ -1,105 +1,93 @@
 # JSON benchmarks on arm64 and amd64
 
-This compares the stdlib's mutable JSON tree with thetos' persistent JSON
-tree across text I/O, typed conversions, ordinary edits, and edits that
-retain previous versions.
+The benchmark converts a Nim `Document` with 256 rows to and from JSON.
+The 31,129-byte input includes integers, floats, booleans, arrays, escaped
+quotes and multibyte UTF-8. Each typed operation converts the entire document.
 
-* **`JsonNode`** from `std/json` is a mutable tree with ordered object
-  members and arrays backed by sequences. Assigning a node shares its
-  reference, and `copy` recursively duplicates the tree.
-* **`JsonValue`** from `thetos/jsonutils` uses `TrieMap` for objects,
-  `FlexVec` for arrays, and `ImmStr` for keys and strings. Copies share
-  storage, and edits copy the paths they change. Object member order is
-  unspecified.
+## Typed JsonValue improvements
+
+These measurements compare `331bac9` with `29a80c0` using atomicArc.
+Encoding fixed objects and named tuples now preallocates the root of
+each field map using the type's field names. Decoding holds the map
+once and borrows each field across nested conversions.
+
+| Operation | Host | Before | After | Time saved |
+|---|---|---:|---:|---:|
+| Encode | arm64 | 88.01 µs | 61.42 µs | 30.2% |
+| Decode | arm64 | 61.50 µs | 40.78 µs | 33.7% |
+| Encode | amd64 | 92.74 µs | 63.73 µs | 31.3% |
+| Decode | amd64 | 69.43 µs | 37.43 µs | 46.1% |
+
+Each cell is a median of ten invocations after three warmups. Builds
+alternated order and ran `encode 1000` or `decode 1000` separately.
+The full suite below uses a different sampling method.
+
+## Full suite with atomicArc
+
+- The standard library uses `std/json` for the mutable tree and
+  `std/jsonutils` for typed conversions.
+- [JsonValue](../src/thetos/jsonutils.nim) stores objects in TrieMap,
+  arrays in FlexVec and strings in ImmStr.
+- [PackedJson](packed_json.md) retains the source text and scans it on
+  lookup. Typed conversion passes through JsonValue, including rendering
+  and validation for encode and parsing for decode.
+
+### Apple M3 Pro, macOS arm64
+
+| Operation | Stdlib | JsonValue | PackedJson |
+|---|---:|---:|---:|
+| Typed encode | 76.95 µs | 57.95 µs | 190.31 µs |
+| Typed decode | 71.78 µs | 40.36 µs | 273.74 µs |
+| Parse JSON | 247.15 µs | 228.74 µs | 56.61 µs |
+| Render JSON | 118.09 µs | 73.11 µs | 0.526 µs |
+| Parse, read one ID and render | 369.60 µs | 305.53 µs | 92.95 µs |
+| Edit current document | 0.056 µs | 0.048 µs | 53.66 µs |
+| Edit and retain a snapshot | 96.73 µs | 0.460 µs | 53.23 µs |
+| Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
+
+### AMD Ryzen 7 8745HS, FreeBSD amd64
+
+| Operation | Stdlib | JsonValue | PackedJson |
+|---|---:|---:|---:|
+| Typed encode | 58.62 µs | 63.69 µs | 164.36 µs |
+| Typed decode | 59.09 µs | 37.43 µs | 271.63 µs |
+| Parse JSON | 234.58 µs | 232.70 µs | 37.83 µs |
+| Render JSON | 90.92 µs | 62.61 µs | 0.545 µs |
+| Parse, read one ID and render | 326.97 µs | 295.36 µs | 58.07 µs |
+| Edit current document | 0.042 µs | 0.044 µs | 41.19 µs |
+| Edit and retain a snapshot | 110.64 µs | 0.499 µs | 42.98 µs |
+| Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 0.53 MiB |
 
 ## ORC and ARC on arm64
 
-On an Apple M3 Pro, both libraries took about 0.05 µs to update a field
-when keeping only the current document. Retaining all 501 versions took
-0.99 MiB for thetos and 130.12 MiB for the stdlib under either memory manager.
+| Operation | ORC stdlib | ORC JsonValue | ARC stdlib | ARC JsonValue |
+|---|---:|---:|---:|---:|
+| Typed encode | 70.02 µs | 58.66 µs | 77.08 µs | 59.59 µs |
+| Typed decode | 73.45 µs | 38.89 µs | 72.04 µs | 40.23 µs |
+| Parse JSON | 246.34 µs | 233.49 µs | 251.07 µs | 234.77 µs |
+| Render JSON | 118.91 µs | 72.58 µs | 120.97 µs | 73.46 µs |
+| Parse, read one ID and render | 366.80 µs | 306.75 µs | 374.20 µs | 310.74 µs |
+| Edit current document | 0.051 µs | 0.050 µs | 0.053 µs | 0.051 µs |
+| Edit and retain a snapshot | 87.80 µs | 0.461 µs | 97.05 µs | 0.460 µs |
+| Memory for 500 retained edits | 130.12 MiB | 0.99 MiB | 130.12 MiB | 0.99 MiB |
 
-| Operation | ORC stdlib JSON | ORC thetos JSON | ARC stdlib JSON | ARC thetos JSON |
-| --- | ---: | ---: | ---: | ---: |
-| Parse JSON text into a tree | 239.80 µs | 237.40 µs | 243.69 µs | 238.58 µs |
-| Render a tree to JSON text | 126.12 µs | 84.82 µs | 128.03 µs | 86.92 µs |
-| Encode a Nim `Document` into a tree | 68.25 µs | 91.11 µs | 70.48 µs | 90.95 µs |
-| Decode a tree into a Nim `Document` | 77.96 µs | 52.48 µs | 71.63 µs | 52.53 µs |
-| Edit the current document | 0.049 µs/edit | 0.049 µs/edit | 0.050 µs/edit | 0.048 µs/edit |
-| Edit and retain a snapshot | 119.15 µs/edit | 0.465 µs/edit | 137.00 µs/edit | 0.475 µs/edit |
-| Memory retained across 500 edits | 130.12 MiB | 0.99 MiB | 130.12 MiB | 0.99 MiB |
+## Method
 
-For each memory manager, both libraries ran in the same release executable
-with Nim 2.2.12 and threads enabled. The table reports the median of three
-invocations. Each invocation took the fastest of seven rounds of 500
-operations on a 31,129-byte document containing 256 rows. Each round calls
-`GC_fullCollect()` before starting the timer and again after its locals
-leave scope, before stopping the timer.
+All builds used Nim 2.4.4, Clang, `-d:release --threads:on` and Nim's
+default allocator. macOS 15.7.9 used Apple Clang 17. FreeBSD
+15.1-RELEASE-p1 used Clang 19.1.7 pinned to logical CPU 2 for the runs.
 
-Both edit workloads replace one row's `id` per operation and visit rows in
-the same order. The current-document workload starts with an independently
-parsed tree outside the timer. The stdlib assigns to
-`document["rows"][i]["id"]`. Thetos calls
-`document.setPath(("rows", i, "id"), value)`, which reuses uniquely owned
-nodes and copies shared nodes along the path. For the snapshot workload,
-the stdlib deep-copies the document before each edit and thetos keeps a
-copy of the root value. The benchmark calls `GC_fullCollect()` with all
-501 versions live immediately before measuring retained memory.
+Full-suite results are medians of three invocations. Each invocation
+reports the fastest of seven rounds of 500 operations in the same binary.
+Each round calls `GC_fullCollect()` before timing and again after
+the round's locals leave scope. Forwarding reads row 127's ID.
 
-Run the comparisons from the repository root.
-
-```sh
-nim r -d:release --mm:orc --threads:on benchmarks/bjsonutils.nim all 500
-nim r -d:release --mm:arc --threads:on benchmarks/bjsonutils.nim all 500
-```
-
-## atomicArc setup
-
-* arm64 ran on an Apple M3 Pro with macOS 15.7.9.
-* amd64 ran on an AMD Ryzen 7 8745HS with FreeBSD 15.1-RELEASE-p1 and
-  Clang 19.1.7. Benchmarks ran sequentially on logical CPU 2.
-* Both used Nim 2.2.12 and `-d:release` with `--mm:atomicArc --threads:on`
-  on 2026-11-27.
-* The 31,129-byte document contains 256 records with integers, booleans,
-  floats, strings with escaped quotes and multibyte UTF-8, and arrays
-  of strings.
-* Each timing is the median of three program invocations. Each invocation
-  reports the fastest of seven runs of 500 operations. Direct comparisons
-  use both APIs in the same executable.
-
-## atomicArc results
-
-### Text I/O
-
-Both parsers read the same text and build a complete tree. Rendering starts
-with a parsed tree and produces compact JSON.
-
-| Operation | Arch | `JsonNode` (µs) | `JsonValue` (µs) |
-| --- | --- | ---: | ---: |
-| Parse text | arm64 | 245.1 | 236.2 |
-| Parse text | amd64 | 240.16 | 236.48 |
-| Render to `string` | arm64 | 126.1 | 84.1 |
-| Render to `string` | amd64 | 116.30 | 81.89 |
-
-`parseJsonValue` uses the stdlib tokenizer and writes tokens directly
-into persistent containers. The renderer writes to one string buffer and
-appends runs of unescaped bytes together.
-
-### Keeping every version
-
-The benchmark changes one `id` per edit, cycling through rows in a fixed
-order. It retains the initial document and all 500 edits. The stdlib
-case calls `JsonNode.copy` before mutating the selected row, so each
-snapshot has its own mutable tree. The thetos case updates the row, the
-array, and the root object with `put`.
-
-| Arch | Deep copy + edit `JsonNode` (µs/edit) | Persistent edit of `JsonValue` (µs/edit) | `JsonNode` history (MiB) | `JsonValue` history (MiB) |
-| --- | ---: | ---: | ---: | ---: |
-| arm64 | 110.15 | 0.45 | 130.12 | 1.02 |
-| amd64 | 110.36 | 0.53 | 130.12 | 1.02 |
-
-Time includes building and releasing the history. Memory is the change in
-Nim's `getOccupiedMem()` measured while all versions are live, with the
-original tree already allocated.
+The edit workloads replace one ID per operation. Current-document edits
+can mutate uniquely owned tree nodes. To retain previous versions,
+the stdlib deep-copies each tree before editing. JsonValue uses `setPath`
+and PackedJson uses `replacePath`. History time includes releasing the
+versions. Memory is the increase in `getOccupiedMem()` with all 501
+versions alive, excluding the initial document.
 
 ## Reproducing
 
