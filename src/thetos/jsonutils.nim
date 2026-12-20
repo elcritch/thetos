@@ -577,29 +577,31 @@ proc appendQuoted(output: var string, text: openArray[char]) =
     if c < ' ' or c in {'"', '\\'}:
       if i > start:
         output.add(text.toOpenArray(start, i - 1))
-      when defined(nimony):
-        case c
-        of '\n':
-          output.add("\\n")
-        of '\b':
-          output.add("\\b")
-        of '\f':
-          output.add("\\f")
-        of '\t':
-          output.add("\\t")
-        of '\r':
-          output.add("\\r")
-        of '"':
-          output.add("\\\"")
-        of '\\':
-          output.add("\\\\")
+      case c
+      of '\n':
+        output.add("\\n")
+      of '\b':
+        output.add("\\b")
+      of '\f':
+        output.add("\\f")
+      of '\t':
+        output.add("\\t")
+      of '\v':
+        when defined(nimony):
+          output.add("\\u000B")
         else:
-          const hex = "0123456789ABCDEF"
-          output.add("\\u00")
-          output.add(hex[ord(c) shr 4])
-          output.add(hex[ord(c) and 15])
+          output.add("\\u000b")
+      of '\r':
+        output.add("\\r")
+      of '"':
+        output.add("\\\"")
+      of '\\':
+        output.add("\\\\")
       else:
-        json.escapeJsonUnquoted($c, output)
+        const hex = "0123456789ABCDEF"
+        output.add("\\u00")
+        output.add(hex[ord(c) shr 4])
+        output.add(hex[ord(c) and 15])
       start = i + 1
   if start < text.len:
     output.add(text.toOpenArray(start, text.high))
@@ -612,7 +614,10 @@ proc appendJson(output: var string, value: JsonValue) =
   of JBool:
     output.add(if value.boolean: "true" else: "false")
   of JInt:
-    output.add($value.integer)
+    when defined(nimony):
+      output.add($value.integer)
+    else:
+      output.addInt(value.integer)
   of JFloat:
     output.addFloat(value.real)
   of JString:
@@ -632,13 +637,20 @@ proc appendJson(output: var string, value: JsonValue) =
   of JObject:
     output.add('{')
     var first = true
-    for key, item in value.members:
+    template appendMember(key, item: untyped) =
       if not first:
         output.add(',')
       first = false
       output.appendQuoted(borrowBytes(key))
       output.add(':')
       output.appendJson(item)
+
+    when defined(nimony):
+      for key, item in value.members:
+        appendMember(key, item)
+    else:
+      # Rendering holds the source alive and never calls user code.
+      maps.visitBorrowedPairs(value.members, appendMember)
     output.add('}')
 
 proc `$`*(value: JsonValue): string =

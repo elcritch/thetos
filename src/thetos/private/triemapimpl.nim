@@ -324,6 +324,12 @@ proc toTrieMap*[K, V](pairs: openArray[(K, V)]): TrieMap[K, V] =
   for (k, v) in pairs:
     result[k] = v
 
+when not defined(nimony):
+  template visitBorrowedPairs[K, V](m: TrieMap[K, V], visit: untyped) {.used.} =
+    # Private traversal for readers that keep m alive and never mutate it.
+    for entry in champEntries(m.root):
+      visit(entry.key, entry.value)
+
 iterator pairs*[K, V](m: TrieMap[K, V]): (K, V) {.canHaveSideEffects.} =
   let keep = `=dup`(m) # iterate a snapshot even if `m` is reassigned
   for e in champEntries(keep.root):
