@@ -717,6 +717,57 @@ Use `string` for owned text. Untyped `pointer` values round-trip as integer
 addresses without dereferencing. Never use an address from untrusted JSON.
 Typed `ptr T` values require custom hooks.
 
+### Typed JSON options
+
+```nim
+import thetos/jsonutils
+
+type
+  JobState = enum
+    pending = 1
+    complete = 5
+  Job = object
+    jobState: JobState
+    elapsedSeconds: float
+
+let job = Job(jobState: complete, elapsedSeconds: NaN)
+let wire = job.toJson(ToJsonOptions(
+  fieldCase: jfcSnake, enumMode: joptEnumString, nanAsNull: true))
+assert wire == %*{"job_state": "complete", "elapsed_seconds": nil}
+let decoded = wire.jsonTo(Job, Joptions(
+  fieldCase: jfcSnake, enumInput: jeiString, nanAsNull: true))
+assert decoded.jobState == complete
+assert decoded.elapsedSeconds != decoded.elapsedSeconds
+```
+
+| `fieldCase` on encode and decode | JSON key for `HTTPServerID` |
+|---|---|
+| `jfcOriginal` (default) | `HTTPServerID` |
+| `jfcSnake` | `http_server_id` |
+| `jfcKebab` | `http-server-id` |
+| `jfcCamel` | `httpServerId` |
+| `jfcPascal` | `HttpServerId` |
+| `jfcUpperSnake` | `HTTP_SERVER_ID` |
+
+Field naming applies recursively to objects, variant tags and named tuples.
+Map keys and keys written directly by custom hooks keep their spelling.
+By default, decoding requires exact field and enum names. `Joptions(lenient: true)`
+ignores ASCII case, underscores and hyphens, accepting mixed styles. Ambiguous
+input names raise `ValueError`. Missing and extra keys still require their own
+options. JSON syntax and numeric range checks stay strict.
+
+Use `joptEnumInt` to always emit ordinals, including sparse enums, or
+`joptEnumString` to emit display strings. The default `jeiEither` accepts
+integers and strings (symbol or display name). Set `enumInput` to
+`jeiInteger` or `jeiString` to require one representation.
+
+With `nanAsNull`, NaN encodes as null and null decodes to NaN for a float.
+The decoder still accepts `"nan"`. Infinities retain their string encoding.
+For `Option[float]`, null always decodes to `none`, so enabling this option
+loses the distinction between `some(NaN)` and `none`.
+
+### Collection encodings
+
 | Type | JSON form |
 |---|---|
 | `ImmStr`, `FlexStr` | String |

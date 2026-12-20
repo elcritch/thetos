@@ -1,13 +1,30 @@
 # Included by thetos/jsonutils so conversions can build persistent nodes directly.
 type
   JsonNode* = JsonValue ## Node type used in persistent hook signatures.
+  JsonFieldCase* = enum
+    jfcOriginal
+    jfcSnake
+    jfcKebab
+    jfcCamel
+    jfcPascal
+    jfcUpperSnake
+
+  JsonEnumInput* = enum
+    jeiEither
+    jeiInteger
+    jeiString
+
   Joptions* = object
+    fieldCase*: JsonFieldCase
+    lenient*, nanAsNull*: bool
+    enumInput*: JsonEnumInput
     allowExtraKeys*, allowMissingKeys*: bool
 
   EnumMode* = enum
     joptEnumOrd
     joptEnumSymbol
     joptEnumString
+    joptEnumInt
 
   JsonNodeMode* = enum
     joptJsonNodeAsRef
@@ -17,6 +34,8 @@ type
   ToJsonOptions* = object
     jsonNodeMode*: JsonNodeMode
     enumMode*: EnumMode
+    fieldCase*: JsonFieldCase
+    nanAsNull*: bool
 
 func initToJsonOptions*(): ToJsonOptions =
   ToJsonOptions(enumMode: joptEnumOrd)
@@ -268,6 +287,65 @@ proc fromJsonHook*[T; C: Box[T] | local.Box[T]](
   else:
     invalidJson("Expected zero or one boxed value")
 
+proc lowerLetter(c: char): char =
+  if c in {'A' .. 'Z'}:
+    char(ord(c) + 32)
+  else:
+    c
+
+proc upperLetter(c: char): char =
+  if c in {'a' .. 'z'}:
+    char(ord(c) - 32)
+  else:
+    c
+
+proc foldedName(name: string): string =
+  result = ""
+  for c in name:
+    if c != '_' and c != '-':
+      result.add lowerLetter(c)
+
+proc fieldName(name: string, style: JsonFieldCase): string =
+  if style == jfcOriginal:
+    return name
+  result = ""
+  var boundary = true
+  for i in 0 ..< name.len:
+    let c = name[i]
+    if c == '_' or c == '-':
+      boundary = true
+      continue
+    # Split HTTPServer at the S, keeping runs of capitals together.
+    if not boundary and c in {'A' .. 'Z'}:
+      boundary =
+        name[i - 1] notin {'A' .. 'Z'} or
+        (i + 1 < name.len and name[i + 1] in {'a' .. 'z'})
+    if boundary and result.len > 0:
+      if style in {jfcSnake, jfcUpperSnake}:
+        result.add '_'
+      elif style == jfcKebab:
+        result.add '-'
+    if style == jfcUpperSnake or
+        (boundary and (style == jfcPascal or (style == jfcCamel and result.len > 0))):
+      result.add upperLetter(c)
+    else:
+      result.add lowerLetter(c)
+    boundary = false
+
+proc lookupName(name: string, opt: Joptions): string =
+  if opt.lenient:
+    foldedName(name)
+  else:
+    fieldName(name, opt.fieldCase)
+
+proc foldedObject(node: JsonValue): JsonValue {.canRaise.} =
+  result = newJObject()
+  for key, item in node.pairs:
+    let folded = foldedName($key)
+    if result.hasKey(folded):
+      invalidJson("Ambiguous JSON field " & folded)
+    result[folded] = item
+
 when defined(nimony):
   proc fieldKey(name: string): ImmStr =
     toImmStr(name)
@@ -293,8 +371,9 @@ when defined(nimony):
   proc variantTag[T](
       node: JsonValue, key: string, previous: T, opt: Joptions
   ): T {.canRaise.} =
-    if node.hasKey(key):
-      jsonTo(node[key], T, opt)
+    let wireKey = lookupName(key, opt)
+    if node.hasKey(wireKey):
+      jsonTo(node[wireKey], T, opt)
     else:
       previous
 
@@ -357,8 +436,9 @@ else:
   template readVariantTag(previous, oldTag, node, key, opt: untyped): untyped =
     block:
       var tag: typeof(oldTag)
-      if node.hasKey(key):
-        tag = jsonTo(node[key], typeof(oldTag), opt)
+      let wireKey = lookupName(key, opt)
+      if node.hasKey(wireKey):
+        tag = jsonTo(node[wireKey], typeof(oldTag), opt)
       elif opt.allowMissingKeys:
         # The previous branch may have no such discriminator.
         for name, oldField in fieldPairs(previous):
@@ -434,10 +514,14 @@ proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
     let fieldCount = members.len
   for name, field in fieldPairs(dest):
     when defined(nimony):
-      let member = node.get(name)
+      let member = node.get(lookupName(name, opt))
       let present = member.isSome
     else:
-      let member = maps.findField(members, name, maps.fieldHash(name))
+      let member =
+        if opt.fieldCase == jfcOriginal and not opt.lenient:
+          maps.findField(members, name, maps.fieldHash(name))
+        else:
+          maps.findValue(members, lookupName(name, opt))
       let present = member != nil
     if present:
       inc matched
@@ -447,9 +531,26 @@ proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
         else:
           fromJson(field, member[], opt)
     elif not opt.allowMissingKeys:
-      invalidJson("Missing JSON field " & name)
+      invalidJson("Missing JSON field " & lookupName(name, opt))
   if not opt.allowExtraKeys and matched != fieldCount:
     invalidJson("Unexpected JSON field")
+
+proc readObject[T](value: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
+  when not hasDiscriminants(T):
+    readFields(value, node, opt)
+  else:
+    when defined(nimony):
+      var decoded = initVariant(T, value, node, opt, variantTag)
+    else:
+      var decoded = initVariant(T, value, node, opt)
+    if opt.allowMissingKeys:
+      for name, field in fieldPairs(decoded):
+        when not isDiscriminant(T, name):
+          for oldName, oldField in fieldPairs(value):
+            when name == oldName:
+              field = oldField
+    readFields(decoded, node, opt)
+    value = decoded
 
 proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
   ## Prefers an options-aware hook, followed by a single-argument hook.
@@ -473,6 +574,8 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
     result = newJBool(value)
   elif T is enum:
     case opt.enumMode
+    of joptEnumInt:
+      result = newJInt(ord(value))
     of joptEnumOrd:
       when defined(nimony) or T is Ordinal or defined(nimPreviewJsonutilsHoleyEnum):
         result = newJInt(ord(value))
@@ -499,7 +602,11 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
     result = newJInt(BiggestInt(value))
   elif T is SomeFloat:
     if value != value:
-      result = newJString("nan")
+      result =
+        if opt.nanAsNull:
+          newJNull()
+        else:
+          newJString("nan")
     elif value == T(Inf):
       result = newJString("inf")
     elif value == T(-Inf):
@@ -529,6 +636,14 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
     for item in value:
       result.add(toJson(item, opt))
   elif isJsonObject(T) or (isJsonTuple(T) and isNamedTuple(T)):
+    if opt.fieldCase != jfcOriginal:
+      result = newJObject()
+      for name, field in fieldPairs(value):
+        let key = fieldName(name, opt.fieldCase)
+        if result.hasKey(key):
+          invalidJson("Ambiguous JSON field " & key)
+        result[key] = toJson(field, opt)
+      return
     when defined(nimony) or hasDiscriminants(T):
       result = newJObject()
       for name, field in fieldPairs(value):
@@ -575,12 +690,34 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} 
   elif T is bool:
     value = node.getBool
   elif T is enum:
-    when defined(nimony):
-      for (name, candidate) in enumCandidates(T):
-        if (node.kind == JInt and node.getInt == ord(candidate)) or
-            (node.kind == JString and (node.text == $candidate or node.text == name)):
+    if node.isRawNumber or (opt.enumInput == jeiInteger and node.kind != JInt) or
+        (opt.enumInput == jeiString and node.kind != JString):
+      invalidJson("Wrong JSON representation for " & $T)
+    var found = false
+    var matched = low(T)
+    let folded =
+      if opt.lenient and node.kind == JString:
+        foldedName($node.text)
+      else:
+        ""
+    template tryEnum(candidate, symbol: untyped) =
+      if node.kind == JInt and node.getInt == ord(candidate):
+        value = candidate
+        return
+      if node.kind == JString:
+        if opt.lenient:
+          if folded == foldedName($candidate) or folded == foldedName(symbol):
+            if found:
+              invalidJson("Ambiguous " & $T & " value")
+            found = true
+            matched = candidate
+        elif node.getImmStr == $candidate or node.getImmStr == symbol:
           value = candidate
           return
+
+    when defined(nimony):
+      for (name, candidate) in enumCandidates(T):
+        tryEnum(candidate, name)
     else:
       template candidates(): untyped =
         when T is HoleyEnum:
@@ -590,12 +727,10 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} 
 
       # Use an explicit call to preserve iterator resolution on Nim 2.4.
       for candidate in candidates():
-        if (node.kind == JInt and node.getInt == ord(candidate)) or (
-          node.kind == JString and
-          (node.text == $candidate or node.text == symbolName(candidate))
-        ):
-          value = candidate
-          return
+        tryEnum(candidate, symbolName(candidate))
+    if found:
+      value = matched
+      return
     invalidJson("Invalid " & $T & " value")
   elif T is SomeUnsignedInt:
     var n = 0'u64
@@ -619,7 +754,9 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} 
       invalidJson("Integer out of range")
     value = T(n)
   elif T is SomeFloat:
-    if node.kind == JString:
+    if node.kind == JNull and opt.nanAsNull:
+      value = T(NaN)
+    elif node.kind == JString:
       case $node.text
       of "nan":
         value = T(NaN)
@@ -694,21 +831,10 @@ proc fromJson*[T](value: var T, node: JsonValue, opt = Joptions()) {.canRaise.} 
       inc index
   elif isJsonObject(T) or (isJsonTuple(T) and isNamedTuple(T)):
     requireKind(node.kind, JObject)
-    when not hasDiscriminants(T):
-      readFields(value, node, opt)
+    if opt.lenient:
+      readObject(value, foldedObject(node), opt)
     else:
-      when defined(nimony):
-        var decoded = initVariant(T, value, node, opt, variantTag)
-      else:
-        var decoded = initVariant(T, value, node, opt)
-      if opt.allowMissingKeys:
-        for name, field in fieldPairs(decoded):
-          when not isDiscriminant(T, name):
-            for oldName, oldField in fieldPairs(value):
-              when name == oldName:
-                field = oldField
-      readFields(decoded, node, opt)
-      value = decoded
+      readObject(value, node, opt)
   elif isJsonTuple(T):
     requireKind(node.kind, JArray)
     if node.len != tupleLen(T):
