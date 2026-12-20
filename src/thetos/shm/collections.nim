@@ -323,10 +323,12 @@ proc occupied(data: openArray[byte], offset: int): bool {.inline.} =
 
 proc addSlot(data: var seq[byte], index, count, width, slots, i: int, hash: uint64) =
   let table = index + (1 + count * width) * wordSize
-  var slot = int(hash and uint64(slots - 1))
-  while data.occupied(table + slot * wordSize):
-    slot = (slot + 1) and (slots - 1)
-  data.store(table + slot * wordSize, uint64(i + 1))
+  # Nonempty hash tables have a power-of-two slot count.
+  let mask = uint64(slots) - 1'u64
+  var slot = hash and mask
+  while data.occupied(table + int(slot) * wordSize):
+    slot = (slot + 1'u64) and mask
+  data.store(table + int(slot) * wordSize, uint64(i + 1))
 
 proc encode[T](data: var seq[byte], value: T) =
   when T is Map:
@@ -630,18 +632,18 @@ proc locate[K](index: IndexView, key: K, sorted: static bool): int =
         return mid
   else:
     if index.slots != 0:
-      let mask = index.slots - 1
+      let mask = uint64(index.slots) - 1'u64
       let table = index.count * index.width
-      var slot = int(keyHash(key) and uint64(mask))
+      var slot = keyHash(key) and mask
       for probe in 0 ..< index.slots:
-        let i = index.value.word(index.wordOffset(table + slot))
+        let i = index.value.word(index.wordOffset(table + int(slot)))
         if i == 0:
           return -1
         if i > index.count:
           invalidSnapshot("snapshot hash slot refers to an invalid entry")
         if index.entry((i - 1) * index.width).decode(K) == key:
           return i - 1
-        slot = (slot + 1) and mask
+        slot = (slot + 1'u64) and mask
       invalidSnapshot("snapshot hash index has no empty slot")
   -1
 

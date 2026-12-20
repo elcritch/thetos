@@ -41,7 +41,8 @@ when (defined(posix) or defined(windows)) and cpuEndian == littleEndian:
         text: uint64
 
   proc hash(key: CollidingKey): Hash =
-    1
+    # The mixed hash starts at slot 31 of 32, forcing a probe across zero.
+    29
 
   const
     schema = 0xe9a203'u64

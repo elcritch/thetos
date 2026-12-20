@@ -257,11 +257,15 @@ proc find*(s: ImmStr, sub: openArray[char], start: Natural = 0): int =
     return (if start <= s.len: int(start) else: -1)
   if sub.len == 1:
     return s.find(sub[0], start)
-  var i = int(start)
-  while i <= s.len - sub.len:
-    if s.node.strBytes[i] == sub[0] and
-        cmpMem(addr s.node.strBytes[i], unsafeAddr sub[0], sub.len) == 0:
-      return i
+  if sub.len > s.len:
+    return -1
+  var i = uint(start)
+  while i <= uint(s.len) - uint(sub.len):
+    # Nimony needs a signed pointer index. The loop bound fits in int.
+    let pos = cast[int](i)
+    if s.node.strBytes[pos] == sub[0] and
+        cmpMem(addr s.node.strBytes[pos], unsafeAddr sub[0], sub.len) == 0:
+      return pos
     inc i
   -1
 
@@ -533,11 +537,15 @@ proc find*(s: ImmStrSlice, sub: openArray[char], start: Natural = 0): int =
   ## Byte index in the slice of the first `sub` at or after `start`, or -1.
   if sub.len == 0:
     return (if start <= s.size: int(start) else: -1)
-  var i = int(start)
-  while i <= s.size - sub.len:
-    if s.sliceBytes[i] == sub[0] and
-        cmpMem(addr s.sliceBytes[i], unsafeAddr sub[0], sub.len) == 0:
-      return i
+  if sub.len > s.size:
+    return -1
+  var i = uint(start)
+  while i <= uint(s.size) - uint(sub.len):
+    # Nimony needs a signed pointer index. The loop bound fits in int.
+    let pos = cast[int](i)
+    if s.sliceBytes[pos] == sub[0] and
+        cmpMem(addr s.sliceBytes[pos], unsafeAddr sub[0], sub.len) == 0:
+      return pos
     inc i
   -1
 

@@ -15,7 +15,8 @@ template leafWidth(T: untyped): int =
 
 template childShift(T: untyped, level: int): int =
   ## Inner levels advance by flexBits. The lowest level indexes full leaves.
-  level + (leafBits(T) - flexBits)
+  # A tree level is a bounded bit position. Avoid checked addition for wide leaves.
+  cast[int](uint(level) + uint(leafBits(T) - flexBits))
 
 when defined(nimony):
   # Nimony's public facade excludes helpers shared with other containers.
@@ -123,6 +124,9 @@ template hasHead(H: untyped): bool =
 # Public operations default to the vector layout for calls with explicit
 # element types. The layout is inferred from the operands in ordinary calls.
 
+# Future option for 64-bit byte trees: an int32 slot count and int32 cumulative
+# sizes fit a 16-byte header, 32 pointers and 32 sizes in 400 bytes. Wider
+# tables would still be needed for subtrees larger than high(int32).
 # Inner nodes: header | children: array[32, ptr] | sizes: array[32, int].
 # `sizes[k]` is the number of elements in children 0..k; it is only
 # meaningful while `relaxed` is set. Leaves: header | elements.
@@ -214,25 +218,36 @@ proc childSize[T](n: FlexPtr[T], s, j: int): int =
   else:
     subtreeSize(n.childArr[j], s - flexBits)
 
+template flexOffset(index, base: int): int =
+  # Callers establish 0 <= base <= index before subtracting.
+  cast[int](uint(index) - uint(base))
+
+template lookupChild[T](n: FlexPtr[T], s, idx: int): untyped =
+  # Expand in elementPtr to avoid checking Nim's exception flag at each level.
+  # The level is bounded by the word width and the previous prefix is <= idx.
+  block:
+    ## Child of the inner node `n` (level `s`) holding element `idx`, and the
+    ## element's index inside that child.
+    let bits = childShift(T, s)
+    if n.relaxed:
+      let sizes = n.sizeArr
+      # Children hold at most `1 shl bits` elements, so this guess is a lower bound.
+      var j = idx shr bits
+      while sizes[j] <= idx:
+        inc j
+      (
+        j,
+        if j == 0:
+          idx
+        else:
+          flexOffset(idx, sizes[flexOffset(j, 1)]),
+      )
+    else:
+      # Build the low-bit mask without a signed overflow check at each level.
+      (idx shr bits, idx and cast[int]((1'u shl bits) - 1'u))
+
 func findChild[T](n: FlexPtr[T], s, idx: int): (int, int) {.inline.} =
-  ## Child of the inner node `n` (level `s`) holding element `idx`, and the
-  ## element's index inside that child.
-  let bits = childShift(T, s)
-  if n.relaxed:
-    let sizes = n.sizeArr
-    # Children hold at most `1 shl bits` elements, so this guess is a lower bound.
-    var j = idx shr bits
-    while sizes[j] <= idx:
-      inc j
-    (
-      j,
-      if j == 0:
-        idx
-      else:
-        idx - sizes[j - 1],
-    )
-  else:
-    (idx shr bits, idx and ((1 shl bits) - 1))
+  lookupChild(n, s, idx)
 
 proc finishInner[T](n: FlexPtr[T], s: int, sizes: openArray[int]): int {.discardable.} =
   ## Fills the size table of a freshly built inner node from the sizes of
@@ -418,9 +433,9 @@ template checkFlexIndex(v, i: untyped) =
 
 proc elementPtr[T, H](v: FlexImpl[T, H], i: Natural): ptr T =
   checkFlexIndex(v, i)
-  let off = v.size - v.tail.count # the tail exists once the index is valid
+  let off = flexOffset(v.size, v.tail.count) # the tail exists once the index is valid
   if i >= off:
-    return addr v.tail.elemArr[i - off]
+    return addr v.tail.elemArr[flexOffset(i, off)]
   var idx = int(i)
   when hasHead(H):
     let head = v.head
@@ -431,10 +446,10 @@ proc elementPtr[T, H](v: FlexImpl[T, H], i: Natural): ptr T =
   var n = v.root
   var s = v.shift
   while s > 0:
-    let (j, local) = findChild(n, s, idx)
+    let (j, local) = lookupChild(n, s, idx)
     idx = local
     n = n.childArr[j]
-    s -= flexBits
+    s = flexOffset(s, flexBits)
   addr n.elemArr[idx]
 
 proc `[]`*[T; H](v: FlexImpl[T, H], i: Natural): lent T {.flexLayoutDefaults.} =

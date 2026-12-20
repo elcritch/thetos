@@ -350,6 +350,16 @@ suite "FlexVec":
         inc seen
     check seen == 2100
 
+  test "regular indexing preserves offsets across radix boundaries":
+    let v = rangeVec(0, 32768 + 65)
+    check v.checkInvariants().relaxed == 0
+    for boundary in [32, 1024, 32768]:
+      for i in boundary - 1 .. boundary + 1:
+        check v[i] == i
+        let changed = v.put(i, -1)
+        check changed[i] == -1 and v[i] == i
+        check changed[i - 1] == i - 1 and changed[i + 1] == i + 1
+
   test "one-byte elements use wider leaves across tree levels":
     var model = newSeq[byte](128 * 65 + 1)
     for i in 0 ..< model.len:
