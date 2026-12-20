@@ -105,9 +105,12 @@ proc isRawNumber*(value: JsonValue): bool {.inline.} =
   ## Whether a `JString` holds an unquoted numeric literal.
   value.tag == JString and value.rawNumber
 
-proc requireKind(actual, expected: JsonNodeKind) {.inline, canRaise.} =
+proc wrongKind(actual, expected: JsonNodeKind) {.noinline, noreturn, canRaise.} =
+  invalidJson("Expected " & $expected & ", got " & $actual)
+
+template requireKind(actual, expected: JsonNodeKind) =
   if actual != expected:
-    invalidJson("Expected " & $expected & ", got " & $actual)
+    wrongKind(actual, expected)
 
 proc getBool*(value: JsonValue): bool {.canRaise.} =
   ## Returns a boolean, or raises `ValueError` for a different kind.

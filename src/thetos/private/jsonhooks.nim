@@ -386,7 +386,7 @@ proc readFields[T](dest: var T, node: JsonValue, opt: Joptions) {.canRaise.} =
       let member = node.get(name)
       let present = member.isSome
     else:
-      let member = maps.findValue(members, fieldKey(name))
+      let member = maps.findField(members, name, maps.fieldHash(name))
       let present = member != nil
     if present:
       inc matched
@@ -482,7 +482,9 @@ proc toJson*[T](value: T, opt = initToJsonOptions()): JsonValue {.canRaise.} =
       result = newJObject()
       maps.initFields(result.members, layout)
       for name, field in fieldPairs(value):
-        maps.addField(result.members, fieldKey(name), toJson(field, opt))
+        maps.addField(
+          result.members, maps.fieldHash(name), fieldKey(name), toJson(field, opt)
+        )
   elif isJsonTuple(T):
     result = newJArray()
     for field in fields(value):

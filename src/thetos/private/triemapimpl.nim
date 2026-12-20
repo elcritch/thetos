@@ -156,15 +156,32 @@ when not defined(nimony):
     m.root.nodemap = layout.children
     m.size = countSetBits(layout.data)
 
-  proc addField[V](m: var TrieMap[ImmStr, V], key: ImmStr, value: sink V) {.used.} =
-    let h = keyHash(key)
+  proc fieldHash(name: static string): uint64 =
+    let h {.global.} = keyHash(name)
+    h
+
+  proc addField[V](
+      m: var TrieMap[ImmStr, V], h: uint64, key: ImmStr, value: sink V
+  ) {.used, inline.} =
     let bit = bitpos(h, 0)
     let n = m.root
-    let entry = MapEntry[ImmStr, V](key: key, value: value)
     if (n.datamap and bit) != 0:
-      initEntry(addr n.entryArr[index(n.datamap, bit)], entry)
-    elif champInsert(n.childArr[index(n.nodemap, bit)], champBits, h, entry):
+      initEntry(
+        addr n.entryArr[index(n.datamap, bit)],
+        MapEntry[ImmStr, V](key: key, value: value),
+      )
+    elif champInsert(
+      n.childArr[index(n.nodemap, bit)],
+      champBits,
+      h,
+      MapEntry[ImmStr, V](key: key, value: value),
+    ):
       inc m.size
+
+  proc findField[V](m: TrieMap[ImmStr, V], name: string, h: uint64): ptr V {.used.} =
+    let e = champFind(m.root, name, h)
+    if e != nil:
+      result = addr e.value
 
   proc findValue[K, V](m: TrieMap[K, V], key: K): ptr V {.inline.} =
     # Valid while `m`'s nodes are alive and unchanged.
