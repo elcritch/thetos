@@ -1,4 +1,4 @@
-version       = "0.17.4"
+version       = "0.18.0"
 author        = "Jaremy Creechley"
 description   = "Persistent immutable data structures (map, set, vector, box, atom) with lock-free sharing between threads"
 license       = "BSD-3"
