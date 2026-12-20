@@ -103,13 +103,13 @@ are the best of seven rounds of 500 operations.
 
 | Operation | PackedJson | JsonValue | Nim stdlib |
 |---|---:|---:|---:|
-| Parse | 226 µs | 230 µs | 245 µs |
-| Render an existing document | 0.53 µs | 83.38 µs | 118.96 µs |
-| Parse, read row 127's ID and render | 280 µs | 315 µs | 368 µs |
-| Encode a typed document | 393.77 µs | 84.18 µs | 78.31 µs |
-| Decode a typed document | 293.27 µs | 60.86 µs | 72.65 µs |
-| Replace one ID without history | 74.43 µs | 0.053 µs | 0.053 µs |
-| Replace one ID while retaining history | 73.45 µs | 0.47 µs | 99.93 µs |
+| Parse | 58.23 µs | 231.10 µs | 245.73 µs |
+| Render an existing document | 0.51 µs | 71.92 µs | 118.55 µs |
+| Parse, read row 127's ID and render | 94.50 µs | 303.23 µs | 367.51 µs |
+| Encode a typed document | 216.76 µs | 84.36 µs | 79.34 µs |
+| Decode a typed document | 293.80 µs | 59.61 µs | 73.00 µs |
+| Replace one ID without history | 52.79 µs | 0.049 µs | 0.052 µs |
+| Replace one ID while retaining history | 52.98 µs | 0.48 µs | 96.07 µs |
 | Additional memory for 500 retained edits | 0.53 MiB | 0.99 MiB | 130.12 MiB |
 
 The standard library column uses `std/json` for the tree and `std/jsonutils`

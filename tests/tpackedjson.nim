@@ -166,3 +166,13 @@ suite "packed JSON":
     check edited["a"][0]["text"].getStr == "}]\"[{"
     check edited["a"][1][0].getStr == "[]\\\"}"
     check edited.root.toJsonValue == parseJsonValue($edited)
+
+  test "embedded NUL never terminates a valid prefix":
+    for text in ["null\0", "1\0true", "[1\0]", "\"a\0b\"", " \0 "]:
+      expect JsonParsingError:
+        discard parsePackedJson(text)
+    let complete = """[null,true,false,-1.23e+4,{"🌍":"\uD83C\uDF0D"}]"""
+    for length in 0 ..< complete.len:
+      expect JsonParsingError:
+        discard parsePackedJson(complete[0 ..< length])
+    check $parsePackedJson(complete) == complete

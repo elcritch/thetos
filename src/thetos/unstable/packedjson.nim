@@ -23,11 +23,18 @@ type
     ## One immutable version, including whitespace outside the root value.
     value: PackedValue
 
+  # Initial validation always reads one immutable, NUL-terminated buffer.
+  InputCursor = object
+    bytes: cstring
+    pos: int
+
   Cursor = object
     pieces: Pieces
     piece: ImmStrSlice
     pieceIndex, pieceStart, piecePast: int
     pos, past: int
+
+  JsonCursor = Cursor | InputCursor
 
 const
   MaxJsonDepth = 1000
@@ -68,19 +75,23 @@ proc peek(c: var Cursor): char {.inline.} =
     c.nextPiece()
   slicesImpl.borrowBytes(c.piece)[c.pos - c.pieceStart]
 
-proc invalid(c: Cursor, message: string) {.noinline, noreturn.} =
+template peek(c: InputCursor): char =
+  # No token consumes NUL, including the terminator at text.len.
+  c.bytes[c.pos]
+
+proc invalid(c: JsonCursor, message: string) {.noinline, noreturn.} =
   raise newException(JsonParsingError, message & " at byte " & $c.pos)
 
-proc expect(c: var Cursor, token: char) {.inline.} =
+proc expect(c: var JsonCursor, token: char) {.inline.} =
   if c.peek != token:
     c.invalid("Expected " & $token)
   inc c.pos
 
-proc skipSpace(c: var Cursor) {.inline.} =
+proc skipSpace(c: var JsonCursor) {.inline.} =
   while c.peek in JsonSpace:
     inc c.pos
 
-proc readHex(c: var Cursor): int =
+proc readHex(c: var JsonCursor): int =
   for _ in 0 ..< 4:
     let digit = c.peek
     let value =
@@ -96,7 +107,7 @@ proc readHex(c: var Cursor): int =
     result = (result shl 4) or value
     inc c.pos
 
-proc readEscape(c: var Cursor): int =
+proc readEscape(c: var JsonCursor): int =
   let ch = c.peek
   if ch notin {'"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u'}:
     c.invalid("Invalid string escape")
@@ -168,7 +179,7 @@ template scanString(c, emitByte, emitRune: untyped) =
         inc c.pos
         emitByte(next)
 
-proc skipString(c: var Cursor) =
+proc skipString(c: var JsonCursor) =
   template ignore(value: untyped) =
     discard
 
@@ -204,7 +215,7 @@ proc matchString(c: var Cursor, wanted: string): bool =
   scanString(c, emitByte, emitRune)
   matched == wanted.len
 
-proc readNumber(c: var Cursor): JsonNodeKind =
+proc readNumber(c: var JsonCursor): JsonNodeKind =
   result = JInt
   if c.peek == '-':
     inc c.pos
@@ -233,7 +244,7 @@ proc readNumber(c: var Cursor): JsonNodeKind =
     while c.peek in Digits:
       inc c.pos
 
-proc openContainer(c: var Cursor, closing: char): bool {.inline.} =
+proc openContainer(c: var JsonCursor, closing: char): bool {.inline.} =
   inc c.pos
   c.skipSpace()
   if c.peek == closing:
@@ -241,7 +252,7 @@ proc openContainer(c: var Cursor, closing: char): bool {.inline.} =
     return false
   true
 
-proc nextElement(c: var Cursor, closing: char): bool {.inline.} =
+proc nextElement(c: var JsonCursor, closing: char): bool {.inline.} =
   c.skipSpace()
   if c.peek == closing:
     inc c.pos
@@ -250,7 +261,7 @@ proc nextElement(c: var Cursor, closing: char): bool {.inline.} =
   c.skipSpace()
   true
 
-proc skipValue(c: var Cursor, depth = 0) =
+proc skipValue(c: var JsonCursor, depth = 0) =
   case c.peek
   of '"':
     c.skipString()
@@ -286,16 +297,15 @@ proc parsePackedJson*(text: ImmStr): PackedJson =
   ## Raises JsonParsingError for malformed input or excessive nesting.
   if text.len == 0:
     raise newException(JsonParsingError, "Expected a JSON value at byte 0")
-  let pieces = singleton(text.toSlice)
-  var c = initCursor(pieces, (0, text.len))
+  var c = InputCursor(bytes: text.toCString)
   c.skipSpace()
   let first = c.pos
   c.skipValue()
   let past = c.pos
   c.skipSpace()
-  if c.pos != c.past:
+  if c.pos != text.len:
     c.invalid("Expected the end of the document")
-  PackedJson(value: PackedValue(pieces: pieces, span: (first, past)))
+  PackedJson(value: PackedValue(pieces: singleton(text.toSlice), span: (first, past)))
 
 proc parsePackedJson*(text: openArray[char]): PackedJson =
   ## Validates a JSON document and copies the input to immutable storage.
@@ -332,6 +342,32 @@ proc requireKind(value: PackedValue, expected: JsonNodeKind) =
   if actual != expected:
     raise newException(ValueError, "Expected " & $expected & ", got " & $actual)
 
+proc containerEnd(bytes: openArray[char], first: int, depth: var int): int =
+  # Edits splice whole values. A piece can split a container, but never a
+  # string or escape. Skip quoted bytes without interpreting delimiters.
+  var i = first
+  while i < bytes.len:
+    let ch = bytes[i]
+    inc i
+    case ch
+    of '"':
+      while i < bytes.len:
+        let inner = bytes[i]
+        inc i
+        if inner == '"':
+          break
+        if inner == '\\':
+          inc i
+    of '[', '{':
+      inc depth
+    of ']', '}':
+      dec depth
+      if depth == 0:
+        return i
+    else:
+      discard
+  return -1
+
 proc skipKnown(c: var Cursor) =
   # Documents are validated on input. Inside a container only delimiters
   # outside quoted strings matter, even across many shared pieces.
@@ -339,34 +375,15 @@ proc skipKnown(c: var Cursor) =
     c.skipValue()
     return
   var depth = 0
-  var quoted, escaped: bool
   while c.pos < c.past:
     if c.pos == c.piecePast:
       c.nextPiece()
-    let stop = min(c.past, c.piecePast) - c.pieceStart
-    for i in c.pos - c.pieceStart ..< stop:
-      let ch = slicesImpl.borrowBytes(c.piece)[i]
-      if quoted:
-        if escaped:
-          escaped = false
-        elif ch == '\\':
-          escaped = true
-        elif ch == '"':
-          quoted = false
-      else:
-        case ch
-        of '"':
-          quoted = true
-        of '[', '{':
-          inc depth
-        of ']', '}':
-          dec depth
-          if depth == 0:
-            c.pos = c.pieceStart + i + 1
-            return
-        else:
-          discard
-    c.pos = c.pieceStart + stop
+    let last =
+      containerEnd(slicesImpl.borrowBytes(c.piece), c.pos - c.pieceStart, depth)
+    if last >= 0:
+      c.pos = c.pieceStart + last
+      return
+    c.pos = c.piecePast
   c.invalid("Unterminated container")
 
 proc findMember(c: var Cursor, key: string): Span =
