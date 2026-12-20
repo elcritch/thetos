@@ -24,7 +24,7 @@ const containerTests = [
 const threadsOffTests =
   @containerTests &
   @[
-    "tests/tjsonutils.nim", "tests/ttrierecord.nim", "tests/tcollectionsnapshot.nim",
+    "tests/tjsonutils.nim", "tests/tpackedjson.nim", "tests/ttrierecord.nim", "tests/tcollectionsnapshot.nim",
     "tests/tmeasuredvec.nim", "tests/timmvec.nim", "tests/tflashmap.nim",
     "tests/tsharedptr.nim",
   ]

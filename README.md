@@ -716,6 +716,27 @@ case discriminators require a custom decoder.
 The JSON benchmarks cover text I/O, typed conversions, and edit history.
 [JSON benchmarks on arm64 and amd64](docs/benchmark_jsonutils.md)
 
+## Packed JSON
+
+Import `thetos/packedjson` to validate a document, read a few fields and
+forward the original bytes with selected values replaced. This experimental
+API preserves whitespace, duplicate keys, escapes and number spelling.
+
+```nim
+import thetos/[packedjson, jsonutils]
+
+let before = parsePackedJson("""{ "id": 7, "tags": ["a","b"] }""")
+let saved = before["tags"][1]
+let after = before.replacePath(("id",), toJson(1200))
+assert saved.getStr == "b"
+assert before["id"].getInt == 7
+assert $after == """{ "id": 1200, "tags": ["a","b"] }"""
+```
+
+Lookups scan the source. Use `JsonValue` for repeated random access or
+frequent edits. See [Packed JSON](docs/packed_json.md) for storage,
+ownership and benchmark results.
+
 ## Box
 
 `Box[T]` holds one immutable value behind a reference count. Copying a box
