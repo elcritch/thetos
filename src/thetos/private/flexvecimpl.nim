@@ -123,6 +123,9 @@ template hasHead(H: untyped): bool =
 # Public operations default to the vector layout for calls with explicit
 # element types. The layout is inferred from the operands in ordinary calls.
 
+# Future option for 64-bit byte trees: an int32 slot count and int32 cumulative
+# sizes fit a 16-byte header, 32 pointers and 32 sizes in 400 bytes. Wider
+# tables would still be needed for subtrees larger than high(int32).
 # Inner nodes: header | children: array[32, ptr] | sizes: array[32, int].
 # `sizes[k]` is the number of elements in children 0..k; it is only
 # meaningful while `relaxed` is set. Leaves: header | elements.
@@ -232,7 +235,8 @@ func findChild[T](n: FlexPtr[T], s, idx: int): (int, int) {.inline.} =
         idx - sizes[j - 1],
     )
   else:
-    (idx shr bits, idx and ((1 shl bits) - 1))
+    # Build the low-bit mask without a signed overflow check at each level.
+    (idx shr bits, idx and int((1'u shl bits) - 1'u))
 
 proc finishInner[T](n: FlexPtr[T], s: int, sizes: openArray[int]): int {.discardable.} =
   ## Fills the size table of a freshly built inner node from the sizes of
