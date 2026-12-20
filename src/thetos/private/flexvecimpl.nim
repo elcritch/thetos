@@ -15,7 +15,8 @@ template leafWidth(T: untyped): int =
 
 template childShift(T: untyped, level: int): int =
   ## Inner levels advance by flexBits. The lowest level indexes full leaves.
-  level + (leafBits(T) - flexBits)
+  # A tree level is a bounded bit position. Avoid checked addition for wide leaves.
+  int(uint(level) + uint(leafBits(T) - flexBits))
 
 when defined(nimony):
   # Nimony's public facade excludes helpers shared with other containers.
