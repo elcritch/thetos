@@ -43,6 +43,16 @@ suite "FlexStr":
       expect IndexDefect:
         discard doc.insert(20, "x")
 
+  test "indexed reads across relaxed leaves preserve bounds checks":
+    let bytes = repeat("0123456789abc", 1000)
+    let original = toFlexStr(bytes)
+    let rotated = original.drop(17) & original.take(17)
+    for i in 0 ..< bytes.len:
+      check rotated[i] == bytes[(i + 17) mod bytes.len]
+    for i in [rotated.len, high(int)]:
+      expect IndexDefect:
+        discard rotated[i]
+
   test "replace supports empty ranges, single bytes and edits across leaves":
     let bytes = repeat("0123456789", 12)
     let s = toFlexStr(bytes)
